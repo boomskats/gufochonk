@@ -2,11 +2,17 @@
 #include <gufo/ext/registry.hpp>
 #include <gufo/ext/generated/nemochonk_constants.hpp>
 #include <llama.h>
+#include <mtmd.h>
+#include <mtmd-helper.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <limits>
+#include <mutex>
+#include <numeric>
 
 namespace gufo::nano_ext {
 using Token=ext::TextRunnerToken;
@@ -48,8 +54,26 @@ void scan(View text,std::span<const View>,std::vector<ext::ScannedToolCall>*call
         call.valid=call.complete=true;calls->push_back(std::move(call));spans->emplace_back(start,cursor);
     }
 }
+struct ChunkDeleter { void operator()(mtmd_input_chunk *p)const noexcept{if(p)mtmd_input_chunk_free(p);} };
+struct ImageSpan {
+    size_t offset=0;
+    size_t n_tokens=0;
+    std::unique_ptr<mtmd_input_chunk,ChunkDeleter> chunk;
+    std::string sha256;
+    mutable std::vector<float> embd;
+};
+struct NanoPromptContext final : ext::TextPromptContext {
+    std::vector<ImageSpan> images;
+    mutable std::mutex encode_mu;
+};
+static constexpr Token kImgPlaceholderToken=10; // Tekken v15 [IMG]
+
 class Runner final : public ext::TextModelRunner {
     std::unique_ptr<llama_model,decltype(&llama_model_free)> vocab_model{nullptr,llama_model_free};
+    std::unique_ptr<mtmd_context,decltype(&mtmd_free)> vision{nullptr,mtmd_free};
+    mutable std::mutex vision_mu;
+    size_t vision_bytes=0;
+    std::string vision_identity;
     const llama_vocab* vocab;
     uint32_t capacity;
     uint32_t draft_limit=0;
@@ -68,52 +92,69 @@ class Runner final : public ext::TextModelRunner {
         if(n<0)throw std::runtime_error("Invalid token piece");
         View v(buf.data(),size_t(n));return std::string(v=="[TOOL_CALLS]"?call_marker:v);
     }
-public:
-    explicit Runner(const ext::TextRunnerOptions &o):capacity(o.max_context?o.max_context:32768){
-        if(capacity>32768 || o.session_count!=1)throw std::invalid_argument("Nano requires one session and context <=32768");
-        if(!o.vision_model_path.empty()||!o.disk_cache.directory.empty())throw std::invalid_argument("Nano supports text with RAM cache only");
-        auto mp=llama_model_default_params();mp.vocab_only=true;mp.n_gpu_layers=0;
-        vocab_model.reset(llama_model_load_from_file(o.model_path.c_str(),mp));
-        if(!vocab_model)throw std::runtime_error("Cannot read Nano vocabulary");
-        vocab=llama_model_get_vocab(vocab_model.get());
-        if(llama_vocab_n_tokens(vocab)!=nano::vocab_size)throw std::runtime_error("Not a Nano vocabulary");
-        std::string mtp_path;
-        if(o.speculative.backend==ext::TextSpeculativeBackend::kMtp) {
-            if(o.speculative.draft_model_path.empty())throw std::invalid_argument("Nano --speculative mtp requires --mtp-model");
-            mtp_path=o.speculative.draft_model_path;
-            draft_limit=std::clamp<uint32_t>(o.speculative.max_draft_tokens,1,nano::max_draft);
-        } else if(o.speculative.backend!=ext::TextSpeculativeBackend::kDisabled) {
-            throw std::invalid_argument("Nano supports only --speculative mtp or off");
+    static bool has_images(const ext::ChatRequest &r){
+        return std::any_of(r.messages.begin(),r.messages.end(),[](const auto &m){return !m.images.empty();});
+    }
+    void append_image(const ext::ChatMessage::ImagePart &img,Tokens &out,std::vector<ImageSpan> &spans)const{
+        if(!vision)throw std::invalid_argument("Nano image input requires --mmproj");
+        if(!img.bytes||img.bytes->empty())throw std::invalid_argument("Empty image payload");
+        auto opt=mtmd_helper_init_opt_default();
+        auto wrapped=mtmd_helper_bitmap_init_from_buf(vision.get(),img.bytes->data(),img.bytes->size(),false,opt);
+        if(!wrapped.bitmap||wrapped.video_ctx){
+            if(wrapped.bitmap)mtmd_bitmap_free(wrapped.bitmap);
+            throw std::invalid_argument("Unsupported or invalid image payload");
         }
-        engine=std::make_shared<nano::Engine>(o.model_path,capacity,mtp_path);
+        std::unique_ptr<mtmd_bitmap,decltype(&mtmd_bitmap_free)> bm(wrapped.bitmap,mtmd_bitmap_free);
+        const char *id_c=mtmd_bitmap_get_id(bm.get());
+        std::string sha=id_c?std::string(id_c):std::to_string(img.bytes->size());
+        mtmd_input_part part{};
+        part.text=nullptr;
+        part.bitmap=bm.get();
+        const mtmd_input_part *parts[1]={&part};
+        std::unique_ptr<mtmd_input_chunks,decltype(&mtmd_input_chunks_free)> chunks(mtmd_input_chunks_init(),mtmd_input_chunks_free);
+        if(mtmd_tokenize_from_parts(vision.get(),chunks.get(),parts,1,false)!=0){
+            throw std::runtime_error("Failed to preprocess image for Pixtral");
+        }
+        const size_t n_chunks=mtmd_input_chunks_size(chunks.get());
+        for(size_t ci=0;ci<n_chunks;++ci){
+            const auto *ch=mtmd_input_chunks_get(chunks.get(),ci);
+            const auto type=mtmd_input_chunk_get_type(ch);
+            if(type==MTMD_INPUT_CHUNK_TYPE_IMAGE){
+                const size_t n_tok=mtmd_input_chunk_get_n_tokens(ch);
+                std::unique_ptr<mtmd_input_chunk,ChunkDeleter> copy(mtmd_input_chunk_copy(ch));
+                if(!copy)throw std::runtime_error("Failed to copy image chunk");
+                spans.push_back({.offset=out.size(),.n_tokens=n_tok,.chunk=std::move(copy),.sha256=sha,.embd={}});
+                out.insert(out.end(),n_tok,kImgPlaceholderToken);
+            } else if(type==MTMD_INPUT_CHUNK_TYPE_TEXT){
+                size_t n_tok=0;
+                const auto *toks=mtmd_input_chunk_get_tokens_text(ch,&n_tok);
+                for(size_t ti=0;ti<n_tok;++ti)out.push_back(static_cast<Token>(toks[ti]));
+            } else {
+                throw std::invalid_argument("Nano vision supports images only");
+            }
+        }
     }
-    ext::TextRunnerDescriptor Descriptor()const override{
-        return {.model_id="nemochonk-nano",.state_abi=engine->has_mtp()?"nano-hip-mtp-1":"nano-hip-1",.max_context=capacity,
-            .capabilities={.incremental_prefill=true,.final_token_advance_required=false,.incremental_text_is_exact=true,
-                           .multi_token_decode=engine->has_mtp(),.prefix_reuse=true},
-            .scheduling={.pass_tokens=nano::batch_size,.max_layer_groups=1,.max_yield_decode_width=1}};
-    }
-    ext::TextRunnerResourceClaim ResourceClaim()const override{
-        return {.resident_weights_bytes=engine->weights_bytes(),.per_request_state_bytes=engine->state_bytes(),
-          .temporary_scratch_bytes=2048ull<<20,.retained_snapshot_capacity_bytes=4*engine->state_bytes()+(64ull<<20)};
-    }
-    std::vector<ext::TextExecutionPlan> SupportedPlans()const override{return {{.kind=ext::TextExecutionPlanKind::kSerial,.physical_width=1}};}
-    uint32_t VocabularySize()const override{return nano::vocab_size;}
-    Tokens Tokenize(View text)const override{return tokenize(text,false);}
-    Tokens TokenizeControl(View text)const override{return tokenize(text,true);}
-    ReasoningTags ReasoningBudgetTags()const override{return {"[THINK]","[/THINK]",{"[/THINK]"}};}
-    std::shared_ptr<const sampling::ConstraintVocabulary> BuildConstraintVocabulary()const override {
-        return std::make_shared<const sampling::ConstraintVocabulary>(nano::vocab_size,[this](uint32_t id){
-            bool stop=llama_vocab_is_eog(vocab,id);
-            return sampling::ConstraintVocabulary::Piece{stop?std::string{}:piece(id),stop};
-        });
-    }
-    std::string ToolDialectId()const override{return "nano-v15";}
-    std::optional<Tokens> RenderAndTokenize(const ext::ChatRequest &r)const override{
+    std::pair<Tokens,std::vector<ImageSpan>> render_prompt_parts(const ext::ChatRequest &r,bool allow_images)const{
         using Role=ext::ChatRole;
         Tokens out;
+        std::vector<ImageSpan> spans;
         auto append=[&](View v,bool control=false){auto ids=tokenize(v,control);out.insert(out.end(),ids.begin(),ids.end());};
         auto tag=[&](View v){append(v,true);};
+        auto append_with_images=[&](const ext::ChatMessage &m){
+            if(m.images.empty()){append(m.content);return;}
+            if(!allow_images)throw std::invalid_argument("Nano image input requires PreparePrompt");
+            std::vector<size_t> order(m.images.size());
+            std::iota(order.begin(),order.end(),0);
+            std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){return m.images[a].offset<m.images[b].offset;});
+            size_t cursor=0;
+            for(size_t idx:order){
+                const auto &img=m.images[idx];
+                const size_t pos=std::min(img.offset,m.content.size());
+                if(pos>cursor){append(View(m.content).substr(cursor,pos-cursor));cursor=pos;}
+                append_image(img,out,spans);
+            }
+            if(cursor<m.content.size())append(View(m.content).substr(cursor));
+        };
         tag("<s>");
         for(auto &m:r.messages)if(m.role==Role::kSystem||m.role==Role::kDeveloper){tag("[SYSTEM_PROMPT]");append(m.content);tag("[/SYSTEM_PROMPT]");}
         if(!r.tools.empty() && r.tool_choice!=ext::ChatRequest::ToolChoice::kNone){
@@ -129,8 +170,7 @@ public:
         const char* effort=e==ReasoningEffort::kMax?"max":e>=ReasoningEffort::kHigh?"high":"low";
         tag("[MODEL_SETTINGS]");append(std::string("{\"reasoning_effort\": \"")+effort+"\"}");tag("[/MODEL_SETTINGS]");
         for(auto &m:r.messages){
-            if(!m.images.empty())throw std::invalid_argument("Nano text only");
-            if(m.role==Role::kUser){tag("[INST]");append(m.content);tag("[/INST]");}
+            if(m.role==Role::kUser){tag("[INST]");append_with_images(m);tag("[/INST]");}
             if(m.role==Role::kAssistant){
                 if(!m.thought.empty()){tag("[THINK]");append(m.thought);tag("[/THINK]");}
                 append(m.content);
@@ -145,10 +185,115 @@ public:
             }
             if(m.role==Role::kTool){
                 tag("[TOOL_RESULTS]");if(!m.tool_call_id.empty()){tag("[CALL_ID]");append(m.tool_call_id);tag("[TOOL_CONTENT]");}
-                append(m.content);tag("[/TOOL_RESULTS]");
+                append_with_images(m);tag("[/TOOL_RESULTS]");
             }
         }
-        return out;
+        return {std::move(out),std::move(spans)};
+    }
+    const std::vector<float>& ensure_encoded(const NanoPromptContext &ctx,const ImageSpan &img)const{
+        std::lock_guard<std::mutex> lock(ctx.encode_mu);
+        if(!img.embd.empty())return img.embd;
+        if(!vision)throw std::invalid_argument("Nano image input has no vision encoder");
+        std::lock_guard<std::mutex> vlock(vision_mu);
+        if(mtmd_encode_chunk(vision.get(),img.chunk.get())!=0){
+            throw std::runtime_error("Pixtral vision encoding failed");
+        }
+        const float *out=mtmd_get_output_embd(vision.get());
+        if(!out)throw std::runtime_error("Pixtral vision returned null embeddings");
+        const size_t total=img.n_tokens*nano::hidden_dim;
+        img.embd.assign(out,out+total);
+        return img.embd;
+    }
+public:
+    explicit Runner(const ext::TextRunnerOptions &o):capacity(o.max_context?o.max_context:32768){
+        if(capacity>32768 || o.session_count!=1)throw std::invalid_argument("Nano requires one session and context <=32768");
+        if(!o.disk_cache.directory.empty())throw std::invalid_argument("Nano supports RAM cache only");
+        auto mp=llama_model_default_params();mp.vocab_only=true;mp.n_gpu_layers=0;
+        vocab_model.reset(llama_model_load_from_file(o.model_path.c_str(),mp));
+        if(!vocab_model)throw std::runtime_error("Cannot read Nano vocabulary");
+        vocab=llama_model_get_vocab(vocab_model.get());
+        if(llama_vocab_n_tokens(vocab)!=nano::vocab_size)throw std::runtime_error("Not a Nano vocabulary");
+        std::string mtp_path;
+        if(o.speculative.backend==ext::TextSpeculativeBackend::kMtp) {
+            if(o.speculative.draft_model_path.empty())throw std::invalid_argument("Nano --speculative mtp requires --mtp-model");
+            mtp_path=o.speculative.draft_model_path;
+            draft_limit=std::clamp<uint32_t>(o.speculative.max_draft_tokens,1,nano::max_draft);
+        } else if(o.speculative.backend!=ext::TextSpeculativeBackend::kDisabled) {
+            throw std::invalid_argument("Nano supports only --speculative mtp or off");
+        }
+        engine=std::make_shared<nano::Engine>(o.model_path,capacity,mtp_path);
+        if(!o.vision_model_path.empty()){
+            auto vp=mtmd_context_params_default();
+            vp.use_gpu=true;
+            vp.warmup=false;
+            vp.print_timings=false;
+            vp.n_threads=4;
+            vp.flash_attn_type=LLAMA_FLASH_ATTN_TYPE_AUTO;
+            vision.reset(mtmd_init_from_file(o.vision_model_path.c_str(),vocab_model.get(),vp));
+            if(!vision||!mtmd_support_vision(vision.get())){
+                throw std::runtime_error("Cannot load Nano Pixtral vision sidecar: "+o.vision_model_path);
+            }
+            std::error_code ec;
+            vision_bytes=std::filesystem::file_size(o.vision_model_path,ec);
+            vision_identity=std::filesystem::path(o.vision_model_path).filename().string()+":"+std::to_string(vision_bytes);
+            std::fprintf(stderr,"Nano: Pixtral vision loaded (%s, %zu bytes)\n",
+                         o.vision_model_path.c_str(),vision_bytes);
+        }
+    }
+    ext::TextRunnerDescriptor Descriptor()const override{
+        return {.model_id="nemochonk-nano",.state_abi=engine->has_mtp()?"nano-hip-mtp-1":"nano-hip-1",.max_context=capacity,
+            .capabilities={.supports_vision=vision!=nullptr,.incremental_prefill=true,.final_token_advance_required=false,
+                           .incremental_text_is_exact=true,.multi_token_decode=engine->has_mtp(),.prefix_reuse=true},
+            .scheduling={.pass_tokens=nano::batch_size,.max_layer_groups=1,.max_yield_decode_width=1}};
+    }
+    ext::TextRunnerResourceClaim ResourceClaim()const override{
+        return {.resident_weights_bytes=engine->weights_bytes()+vision_bytes,.per_request_state_bytes=engine->state_bytes(),
+          .temporary_scratch_bytes=2048ull<<20,.retained_snapshot_capacity_bytes=4*engine->state_bytes()+(64ull<<20)};
+    }
+    std::vector<ext::TextExecutionPlan> SupportedPlans()const override{return {{.kind=ext::TextExecutionPlanKind::kSerial,.physical_width=1}};}
+    uint32_t VocabularySize()const override{return nano::vocab_size;}
+    Tokens Tokenize(View text)const override{return tokenize(text,false);}
+    Tokens TokenizeControl(View text)const override{return tokenize(text,true);}
+    ReasoningTags ReasoningBudgetTags()const override{return {"[THINK]","[/THINK]",{"[/THINK]"}};}
+    std::shared_ptr<const sampling::ConstraintVocabulary> BuildConstraintVocabulary()const override {
+        return std::make_shared<const sampling::ConstraintVocabulary>(nano::vocab_size,[this](uint32_t id){
+            bool stop=llama_vocab_is_eog(vocab,id);
+            return sampling::ConstraintVocabulary::Piece{stop?std::string{}:piece(id),stop};
+        });
+    }
+    std::string ToolDialectId()const override{return "nano-v15";}
+    std::optional<Tokens> RenderAndTokenize(const ext::ChatRequest &r)const override{
+        if(has_images(r))throw std::invalid_argument("Nano image input requires PreparePrompt");
+        return render_prompt_parts(r,false).first;
+    }
+    std::optional<ext::TextPreparedPrompt> PreparePrompt(const ext::ChatRequest &r)const override{
+        if(!has_images(r)){
+            auto tokens=RenderAndTokenize(r);
+            if(!tokens)return std::nullopt;
+            return ext::TextPreparedPrompt{std::move(*tokens),{}};
+        }
+        auto [tokens,spans]=render_prompt_parts(r,true);
+        auto ctx=std::make_shared<NanoPromptContext>();
+        std::string accum;
+        for(const auto &sp:spans){
+            ctx->cache_prefixes.push_back({sp.offset,{accum.begin(),accum.end()}});
+            if(accum.empty())accum="nano-pixtral-v1:"+vision_identity;
+            accum+="|"+std::to_string(sp.offset)+":"+std::to_string(sp.n_tokens)+":"+sp.sha256;
+        }
+        ctx->cache_identity.assign(accum.begin(),accum.end());
+        ctx->images=std::move(spans);
+        return ext::TextPreparedPrompt{std::move(tokens),std::move(ctx)};
+    }
+    std::optional<size_t> CountPromptTokens(const ext::ChatRequest &r)const override{
+        auto prepared=PreparePrompt(r);
+        if(!prepared)return std::nullopt;
+        return prepared->tokens.size();
+    }
+    void SetPromptContext(ext::TextRunnerState &s,std::shared_ptr<const ext::TextPromptContext> ctx)const override{
+        if(ctx && !dynamic_cast<const NanoPromptContext*>(ctx.get())){
+            throw std::invalid_argument("Invalid Nano prompt context");
+        }
+        dynamic_cast<Session&>(s).prompt_ctx=std::move(ctx);
     }
     std::string Decode(std::span<const Token> tokens)const override{
         std::string s;for(auto t:tokens)s+=piece(t);return s;
@@ -161,13 +306,42 @@ public:
         dynamic_cast<Session&>(s).row.position=pos;
     }
     ext::TextPrefillStep Prefill(ext::TextRunnerState&s,std::span<const Token> prompt,size_t offset,size_t max_tokens)const override{
-        auto &row=dynamic_cast<Session&>(s).row;
+        auto &sess=dynamic_cast<Session&>(s);
+        auto &row=sess.row;
         if(!offset && engine->position())engine->reset();
         if(offset!=engine->position()||offset>=prompt.size())throw std::logic_error("Nano prefill position mismatch");
-        size_t n=std::min({max_tokens,prompt.size()-offset,size_t(nano::batch_size)});
-        auto ids=prompt.subspan(offset,n);
-        engine->step(std::vector<int32_t>(ids.begin(),ids.end()));row.position=engine->position();
-        return {.consumed_tokens=n,.decode_ready=offset+n==prompt.size()};
+        const size_t total=std::min({max_tokens,prompt.size()-offset,size_t(nano::batch_size)});
+        const auto *pctx=dynamic_cast<const NanoPromptContext*>(sess.prompt_ctx.get());
+        if(!pctx||pctx->images.empty()){
+            auto ids=prompt.subspan(offset,total);
+            engine->step(std::vector<int32_t>(ids.begin(),ids.end()));
+            row.position=engine->position();
+            return {.consumed_tokens=total,.decode_ready=offset+total==prompt.size()};
+        }
+        const size_t end=offset+total;
+        size_t cur=offset;
+        while(cur<end){
+            const ImageSpan *active=nullptr;
+            size_t next_img=end;
+            for(const auto &sp:pctx->images){
+                if(sp.offset<=cur && cur<sp.offset+sp.n_tokens){active=&sp;break;}
+                if(sp.offset>cur && sp.offset<next_img){next_img=sp.offset;}
+            }
+            if(active){
+                const auto &embd=ensure_encoded(*pctx,*active);
+                const size_t chunk=std::min(end-cur,active->offset+active->n_tokens-cur);
+                const size_t local_off=cur-active->offset;
+                engine->step_embd(std::span<const float>(embd.data()+local_off*nano::hidden_dim,chunk*nano::hidden_dim));
+                cur+=chunk;
+            } else {
+                const size_t chunk=std::min(end-cur,next_img-cur);
+                auto ids=prompt.subspan(cur,chunk);
+                engine->step(std::vector<int32_t>(ids.begin(),ids.end()));
+                cur+=chunk;
+            }
+        }
+        row.position=engine->position();
+        return {.consumed_tokens=total,.decode_ready=end==prompt.size()};
     }
     ext::TextDecodeSelection SelectNext(ext::TextRunnerState&s,sampling::SamplerState &sampler)const override{
         auto logits=engine->logits();

@@ -1,0 +1,231 @@
+{
+  "id": "chatcmpl-9iq4xxg7mblajq8qxufx",
+  "object": "chat.completion",
+  "created": 1797549821,
+  "model": "nemochonk-nano",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "reasoning_content": "I'll respond concise. Image2 commit ~0.9 ms. Image1 highest 30.6k decode tok/s 41.4 tok/s (green). Note peak 49.1 @3.2k not 30.6k. Respond.",
+        "content": "Commit time: **~0.9 ms**. Highest 30.6k decode speed: **41.4 tok/s**."
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 1739,
+    "completion_tokens": 82,
+    "total_tokens": 1821,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 54
+    },
+    "cached_tokens": 0,
+    "prompt_tokens_per_second": 348.6067572616779,
+    "completion_tokens_per_second": 45.14358376234158,
+    "draft_tokens": 84,
+    "draft_tokens_accepted": 54,
+    "gufo": {
+      "component_cache": {
+        "schema": "component-cache-v1",
+        "reuse": "none",
+        "selection_reason": 6,
+        "deepest_live_tokens": 0,
+        "deepest_ram_tokens": 0,
+        "deepest_disk_tokens": 0,
+        "selected_tokens": 0,
+        "restored_bytes": 0,
+        "remapped_bytes": 0,
+        "prefilled_tokens": 1739,
+        "captures": 1,
+        "captured_capacity_bytes": 105103380,
+        "borrowed_capacity_bytes": 0,
+        "copied_payload_bytes": 105103380,
+        "shared_payload_bytes": 0,
+        "captured_checkpoint_ids": [
+          10
+        ],
+        "global_spill": {
+          "idle_bytes": 0,
+          "foreground_bytes": 0,
+          "idle_copy_ms": 0,
+          "foreground_copy_ms": 0,
+          "stream_wait_ms": 0,
+          "residual_wait_ms": 0.009119,
+          "reassignments": 4,
+          "idle_failures": 0
+        },
+        "global_ledger_bytes": 420488028,
+        "global_ram_bytes": 420488028,
+        "global_peak_ledger_bytes": 420488028,
+        "global_peak_ram_bytes": 420488028,
+        "global_persistence_pinned_bytes": 0,
+        "global_peak_persistence_pinned_bytes": 0,
+        "global_categories": {
+          "backing_free": {
+            "bytes": 0,
+            "reserved_bytes": 0,
+            "peak_bytes": 0
+          },
+          "backing_assigned": {
+            "bytes": 0,
+            "reserved_bytes": 0,
+            "peak_bytes": 0
+          },
+          "backing_materialized": {
+            "bytes": 0,
+            "reserved_bytes": 0,
+            "peak_bytes": 0
+          },
+          "private_state": {
+            "bytes": 420413520,
+            "reserved_bytes": 0,
+            "peak_bytes": 420413520
+          },
+          "private_tail": {
+            "bytes": 0,
+            "reserved_bytes": 0,
+            "peak_bytes": 0
+          },
+          "metadata": {
+            "bytes": 74508,
+            "reserved_bytes": 0,
+            "peak_bytes": 74508
+          },
+          "transfer_staging": {
+            "bytes": 0,
+            "reserved_bytes": 0,
+            "peak_bytes": 0
+          }
+        }
+      },
+      "cache_hit": false,
+      "cache_miss_reason": "no_checkpoint",
+      "cache_common_prefix_tokens": 0,
+      "cache_checkpoint_tokens": 0,
+      "cache_restore_bytes": 0,
+      "cache_snapshot_bytes": 105103380,
+      "cache_disk_queued_bytes": 0,
+      "cache_shared_bytes": 0,
+      "cache_restore_ms": 0,
+      "cache_snapshot_ms": 33.145234,
+      "cache_disk_enqueue_ms": 0.00085,
+      "cache_disk_hit": false,
+      "draft_rounds": 28,
+      "prefill_tokens": 1739,
+      "prefill_chunks": 7,
+      "active_decode_prefill_chunks": 0,
+      "max_prefill_chunk_tokens": 256,
+      "max_prefill_layer_groups": 1,
+      "prefill_yield_rounds": 0,
+      "queue_depth_at_submit": 1,
+      "client_queue_depth_at_submit": 1,
+      "resident_requests_at_admission": 1,
+      "requested_logical_concurrency": 1,
+      "physical_execution_width": 1,
+      "queue_ms": 35.486716,
+      "shared_prefix_wait_ms": 0,
+      "prefill_ms": 4988.428835000001,
+      "decode_ms": 1816.4264589999996,
+      "ttft_ms": 5124.715749,
+      "mean_inter_token_ms": 21.59166335802471,
+      "max_inter_token_ms": 69.652395,
+      "execution_plan": "serial-c1"
+    }
+  },
+  "timings": {
+    "prompt_n": 1739,
+    "prompt_ms": 4988.428835000001,
+    "prompt_per_token_ms": 2.8685617222541695,
+    "prompt_per_second": 348.6067572616779,
+    "predicted_n": 82,
+    "predicted_ms": 1816.4264589999996,
+    "predicted_per_token_ms": 22.151542182926825,
+    "predicted_per_second": 45.143583762341585,
+    "cache_n": 0,
+    "cache_restore_ms": 0,
+    "cache_snapshot_ms": 33.145234,
+    "cache_disk_enqueue_ms": 0.00085,
+    "draft_rounds": 28,
+    "draft_n": 84,
+    "draft_n_accepted": 54,
+    "component_cache": {
+      "schema": "component-cache-v1",
+      "reuse": "none",
+      "selection_reason": 6,
+      "deepest_live_tokens": 0,
+      "deepest_ram_tokens": 0,
+      "deepest_disk_tokens": 0,
+      "selected_tokens": 0,
+      "restored_bytes": 0,
+      "remapped_bytes": 0,
+      "prefilled_tokens": 1739,
+      "captures": 1,
+      "captured_capacity_bytes": 105103380,
+      "borrowed_capacity_bytes": 0,
+      "copied_payload_bytes": 105103380,
+      "shared_payload_bytes": 0,
+      "captured_checkpoint_ids": [
+        10
+      ],
+      "global_spill": {
+        "idle_bytes": 0,
+        "foreground_bytes": 0,
+        "idle_copy_ms": 0,
+        "foreground_copy_ms": 0,
+        "stream_wait_ms": 0,
+        "residual_wait_ms": 0.009119,
+        "reassignments": 4,
+        "idle_failures": 0
+      },
+      "global_ledger_bytes": 420488028,
+      "global_ram_bytes": 420488028,
+      "global_peak_ledger_bytes": 420488028,
+      "global_peak_ram_bytes": 420488028,
+      "global_persistence_pinned_bytes": 0,
+      "global_peak_persistence_pinned_bytes": 0,
+      "global_categories": {
+        "backing_free": {
+          "bytes": 0,
+          "reserved_bytes": 0,
+          "peak_bytes": 0
+        },
+        "backing_assigned": {
+          "bytes": 0,
+          "reserved_bytes": 0,
+          "peak_bytes": 0
+        },
+        "backing_materialized": {
+          "bytes": 0,
+          "reserved_bytes": 0,
+          "peak_bytes": 0
+        },
+        "private_state": {
+          "bytes": 420413520,
+          "reserved_bytes": 0,
+          "peak_bytes": 420413520
+        },
+        "private_tail": {
+          "bytes": 0,
+          "reserved_bytes": 0,
+          "peak_bytes": 0
+        },
+        "metadata": {
+          "bytes": 74508,
+          "reserved_bytes": 0,
+          "peak_bytes": 74508
+        },
+        "transfer_staging": {
+          "bytes": 0,
+          "reserved_bytes": 0,
+          "peak_bytes": 0
+        }
+      }
+    }
+  },
+  "cache_persist": true
+}

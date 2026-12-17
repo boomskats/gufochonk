@@ -2,7 +2,7 @@
 
 A [Gufo](https://github.com/gufo-org/gufo) text-generation extension for Mistral 5 Nano (`mistralai/NemoChonk-Nano-95B-A7B-Preview`, 95.2B total / ~6.7B active) on AMD Strix Halo (`Ryzen AI MAX+ 395` / `Radeon 8060S` / `gfx1151`, 128 GiB unified LPDDR5X-8000, Fedora 44).
 
-It keeps all 90.2B routed expert parameters in native packed `MXFP4`, quantizes the 4.95B dense linear weights to `Q8_0`, runs a standalone GGML `ROCm0` graph with `ggml-cuda` fusions enabled, and adds **MTP depth-3** speculative decoding with 4-slot fused Gated DeltaProduct (GDP) state rollback.
+It keeps all 90.2B routed expert parameters in native packed `MXFP4`, quantizes the 4.95B dense linear weights to `Q8_0`, runs a standalone GGML `ROCm0` graph with `ggml-cuda` fusions enabled, adds **MTP depth-3** speculative decoding with 4-slot fused Gated DeltaProduct (GDP) state rollback, and supports the **30-layer Pixtral vision encoder** (`--mmproj`, `BF16`) with lazy encoding and prefix-cache reuse across images.
 
 At 30.6k context, throughput moves from **326 tok/s prefill / 19.8 tok/s decode** (Vulkan `llama.cpp` baseline with BF16 dense weights and unchanged `MXFP4` experts) to **597 tok/s prefill / 41.4 tok/s decode**, peaking at **49.1 tok/s** on 3.2k retrieval. That headline jump combines backend (`Vulkan → ROCm 10.2 HIP`), dense quantization (`BF16 → Q8_0`), GGML kernel fusions, and MTP depth-3; comparing fused `Q8_0` trunk-only (`26.4 tok/s`) against `Q8_0 + MTP-3` (`41.4 tok/s`) isolates the MTP speedup.
 
@@ -40,7 +40,7 @@ export LD_LIBRARY_PATH="$ROCM_PATH/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export CMAKE_PREFIX_PATH="$ROCM_PATH" HIPCXX="$ROCM_PATH/llvm/bin/clang++"
 ```
 
-### 2. Build `llama.cpp` shared HIP libraries (`libggml.so`, `libllama.so`)
+### 2. Build `llama.cpp` shared HIP libraries (`libggml.so`, `libllama.so`, `libmtmd.so`)
 
 ```bash
 git init llama.cpp
@@ -52,10 +52,10 @@ cmake -G Ninja -S llama.cpp -B hip \
   -DGGML_HIP_GRAPHS=ON -DGGML_HIP_NO_VMM=ON \
   -DBUILD_SHARED_LIBS=ON \
   -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF
-cmake --build hip --target ggml ggml-base llama -j10
+cmake --build hip --target ggml ggml-base llama mtmd -j10
 ```
 
-### 3. Convert trunk (`MXFP4` + `Q8_0`) and export MTP sidecar
+### 3. Convert trunk (`MXFP4` + `Q8_0`), export MTP sidecar, and export Pixtral `mmproj` (`BF16`)
 
 ```bash
 # Trunk: ~53.4 GB (~7 min; repacks 56 MXFP4 expert tensors, quantizes 402 dense tensors to Q8_0)
@@ -68,6 +68,11 @@ python3 scripts/export_mtp.py \
   --llama-dir "$PWD/llama.cpp" \
   ~/models/NemoChonk-Nano-95B-A7B-Preview \
   ~/models/NemoChonk-Nano-MTP-MXFP4-Q8_0.gguf
+
+# Pixtral vision sidecar: 3.38 GB (~12s; 277 tensors — MUST use bf16, not f16)
+python3 llama.cpp/convert_hf_to_gguf.py --mistral-format --mmproj --outtype bf16 \
+  --outfile ~/models/mmproj-NemoChonk-Nano-BF16.gguf \
+  ~/models/NemoChonk-Nano-95B-A7B-Preview
 ```
 
 ### 4. Patch and build Gufo with this extension
@@ -95,12 +100,13 @@ cmake --build gufo-build --target gufo -j10
 ```bash
 ./gufo-build/gufo serve llm \
   -m ~/models/NemoChonk-Nano-MXFP4-Q8_0.gguf \
+  --mmproj ~/models/mmproj-NemoChonk-Nano-BF16.gguf \
   --served-model-name nemochonk-nano \
   --host 127.0.0.1 --port 8732 --sessions 1 --context 32768 \
   --speculative mtp --mtp-model ~/models/NemoChonk-Nano-MTP-MXFP4-Q8_0.gguf
 ```
 
-Pass `--speculative off` instead of `--speculative mtp --mtp-model ...` to run trunk-only.
+Omit `--mmproj ...` for text-only serving, or pass `--speculative off` instead of `--speculative mtp --mtp-model ...` to run trunk-only.
 
 ---
 
@@ -115,6 +121,10 @@ Verification covers numerical parity, greedy speculative equality, and stochasti
    - End-to-end greedy MTP depth-3 generation (`80` tokens) matches trunk-only greedy decoding token for token (`0` mismatches), and `Engine::save()`/`load()` snapshot replay matches before and after reload.
 3. **Stochastic speculative serving (`temperature > 0`):**
    - [provider.cpp](provider.cpp) implements standard acceptance/residual speculative sampling via Gufo's `SamplerState::Distribution`, `SampleResidual`, and `DeferSample`. By design, acceptance/residual sampling preserves the target model's sampling distribution (rather than reproducing identical token sequences for a fixed RNG seed). Our test suite exercises this path via end-to-end serving checks at `temperature = 0.7, top_p = 0.95` ([benchmarks/gufo-q8-mtp3/stochastic.json](benchmarks/gufo-q8-mtp3/stochastic.json)); we have not run a formal statistical distribution test.
+4. **Pixtral vision parity, MTP-after-vision equality, and cache isolation ([tools/probe-vision.cpp](tools/probe-vision.cpp)):**
+   - Feeding a `1320×450` chart (`767` Pixtral tokens after `2×2` patch merging and `[IMG_BREAK]` insertion) into `nano::Engine::step_embd()` matches `llama.cpp` HIP (`llama_decode` with `batch.embd`) bitwise (`cosine = 1.000000000`, `max_abs = 0`, matching argmax).
+   - Greedy MTP depth-3 decoding after vision prefill matches trunk-only decoding token for token (`0` mismatches, `57.1%` accept, `38.9 tok/s`).
+   - Live OpenAI `/v1/chat/completions` checks verified single-image OCR/chart reading (`43.6 tok/s`), multi-turn RAM prefix-cache hit across the image (`cache_n = 813`, skipping re-encoding, `45.3 tok/s`), SHA-256 cache isolation between same-dimension dark/light images (`cache_n = 0`), and multi-image prompts (`1,739` tokens, `45.1 tok/s`).
 
 ---
 
@@ -181,11 +191,19 @@ Three implementation details keep overhead low:
 - **Zero-copy `K = 10` GDN rollback cache:** A 4-token verify pass (`[t₀, d₁, d₂, d₃]`) runs `3 × 4 = 12` GDP Householder steps (`t = 0..11`). Token boundaries land at `t = 2, 5, 8, 11`, which `gated_delta_net.cu` maps to snapshot slots `9, 6, 3, 0`. Requesting `K = 3*(n-1)+1` (`K = 10` for `n = 4`) lets `ggml_cuda_try_gdn_cache_fusion` write rollback slots directly into `rec_hist` inside the GDN kernel with no intermediate `ggml_cpy` passes. On commit, one of 16 prebuilt 64-op GPU `commit_graphs` rewinds all 32 GDP layers (`rec_hist[3*(n-1-m)] → s.rec` and `conv_hist[m+1..m+3] → s.conv`) in ~0.9 ms.
 - **Separate decode schedulers:** Dedicated `ggml_backend_sched` instances for `n = 1..4` MTP steps avoid graph rebuilds across variable acceptance lengths (`m ∈ {0, 1, 2, 3}`).
 
+### Pixtral vision encoder (`--mmproj`, `BF16`)
+
+NemoChonk Nano ships a 30-layer Pixtral vision tower (`hidden = 2048`, `intermediate = 6144`, `16` heads, `patch = 14`, `max_image_size = 1540`, `2×2` patch merger, `pre_mm_projector_norm`, bias-free `GELU(tanh)` adapter projecting to `3072`). `llama.cpp`'s `convert_hf_to_gguf.py --mistral-format --mmproj` and `libmtmd` (`PROJECTOR_TYPE_PIXTRAL`) support all 277 tensors (including the extracted `[IMG_BREAK]` row) directly:
+
+- **Export in `BF16`, not `F16`:** Exporting the BF16-trained 30-layer ViT with `--outtype f16` overflows on `ROCm0` (`1.5M` NaNs in the projected embeddings). Exporting with `--outtype bf16` (`3.38 GB`) eliminates all NaNs, encodes a `1320×450` image (`767` merged tokens) in **`~899 ms`**, and matches `llama.cpp` HIP bitwise through the trunk.
+- **Embedding prefill + MTP sync:** `nano::Engine::step_embd()` feeds projected `[n × 3072]` image embeddings straight into both the 40-layer trunk and the KV-only MTP prefill graph (`rms(embd_in, "norm_e")`), so MTP depth-3 stays accurate across multimodal prompts without touching text-only fast paths.
+- **Lazy encoding + SHA-256 prefix-cache identity:** [provider.cpp](provider.cpp) preprocesses images at `PreparePrompt` time (populating `TextPromptContext::cache_identity` and `cache_prefixes` with each image's SHA-256, offset, and token count), and defers GPU encoding (`mtmd_encode_chunk`) until `Prefill` actually reaches an uncached span. Multi-turn follow-ups on the same image hit Gufo's RAM cache (`cache_n = 813`) and skip the vision encoder entirely.
+
 ---
 
 ## Benchmarks (`Ryzen AI MAX+ 395` / `Radeon 8060S`, `gfx1151`)
 
-Raw JSON responses are stored in [benchmarks/](benchmarks/) (`vulkan-bf16/`, `gufo-q8-fused/`, `gufo-q8-mtp3/`). All server runs used 32,768 context, 1 slot, `reasoning_effort: low`, and `temperature: 0` unless noted. The Vulkan baseline uses BF16 dense weights with unchanged `MXFP4` experts (`NemoChonk-Nano-MXFP4-BF16.gguf`); comparing the `Gufo ROCm 10.2 Q8 (fused)` and `Gufo ROCm 10.2 Q8 + MTP-3` columns isolates the MTP speedup on the same `Q8_0`/`MXFP4` trunk:
+Raw JSON responses are stored in [benchmarks/](benchmarks/) (`vulkan-bf16/`, `gufo-q8-fused/`, `gufo-q8-mtp3/`). Text server runs used 32,768 context (vision runs used 4,096 context), 1 slot, `reasoning_effort: low`, and `temperature: 0` unless noted. The Vulkan baseline uses BF16 dense weights with unchanged `MXFP4` experts (`NemoChonk-Nano-MXFP4-BF16.gguf`); comparing the `Gufo ROCm 10.2 Q8 (fused)` and `Gufo ROCm 10.2 Q8 + MTP-3` columns isolates the MTP speedup on the same `Q8_0`/`MXFP4` trunk:
 
 | Test | Prompt / Gen | Vulkan BF16 dense (`llama.cpp`) | Gufo ROCm 10.2 Q8 (fused) | **Gufo ROCm 10.2 Q8 + MTP-3** | MTP Accept |
 |---|---:|---:|---:|---:|---:|
@@ -197,6 +215,9 @@ Raw JSON responses are stored in [benchmarks/](benchmarks/) (`vulkan-bf16/`, `gu
 | `long_context` (30.6k, both bins) | 30,641 / 125 | 326.4 pp / 19.8 tg | 592.6 pp / 26.4 tg | **596.8 pp / 41.4 tg** | 81/132 (61.4%) |
 | `code_long` (greedy reasoning) | 40 / 384 | — | — | **330.9 pp / 34.6 tg** | 208/523 (39.8%) |
 | `stochastic` (`temp=0.7, top_p=0.95`) | 30 / 150 | — | — | **270.3 pp / 34.6 tg** | 82/202 (40.6%) |
+| `vision_chart` (`1320×450` PNG, 767 img toks) | 813 / 231 | — | — | **284.4 pp / 43.6 tg** | 150/243 (61.7%) |
+| `vision_followup_cached` (same img, 813 cached) | 132 / 70 | — | — | **540.4 pp / 45.3 tg** | 46/72 (63.9%) |
+| `vision_multi_image` (2 PNGs in 1 turn) | 1,739 / 82 | — | — | **348.6 pp / 45.1 tg** | 54/84 (64.3%) |
 
 Per-round MTP timing in [tools/probe-mtp.cpp](tools/probe-mtp.cpp) (80-token code prompt, `60.7%` acceptance, `2.86` tokens/round → **42.6–43.8 tok/s** vs **26.9–27.6 tok/s** trunk-only):
 - 3 MTP draft steps: `~14.9 ms`
@@ -207,18 +228,18 @@ Per-round MTP timing in [tools/probe-mtp.cpp](tools/probe-mtp.cpp) (80-token cod
 
 ## Repository layout
 
-- [nano.hpp](nano.hpp) / [nano.cpp](nano.cpp) — standalone GGML `ROCm0` trunk, 1-layer MTP drafter, 4-slot fused GDP rollback, state serialization.
-- [provider.cpp](provider.cpp) — Gufo `TextModelRunner`, Tekken v15 chat/tool formatting, greedy and stochastic speculative `DecodeStep`.
+- [nano.hpp](nano.hpp) / [nano.cpp](nano.cpp) — standalone GGML `ROCm0` trunk, embedding prefill (`step_embd`), 1-layer MTP drafter, 4-slot fused GDP rollback, state serialization.
+- [provider.cpp](provider.cpp) — Gufo `TextModelRunner`, Pixtral `--mmproj` vision encoder (`libmtmd`), Tekken v15 chat/tool formatting, greedy and stochastic speculative `DecodeStep`.
 - [cache.hpp](cache.hpp) — Gufo `component-cache-v1` RAM prefix-cache adapter.
 - [extension.json](extension.json) / [extension.cmake](extension.cmake) — Gufo manifest and parameterized CMake wiring (`NEMOCHONK_LLAMA_DIR`, `NEMOCHONK_GGML_LIB_DIR`).
 - [patches/gufo-nemochonk.patch](patches/gufo-nemochonk.patch) — the two small patches against `gufo-org/gufo` (`4b866ba`).
 - [scripts/export_mtp.py](scripts/export_mtp.py) — standalone MTP sidecar GGUF exporter.
-- [tools/](tools/) — `probe.cpp`, `probe-mtp.cpp`, `compare.py`, `smoke.py`.
-- [benchmarks/](benchmarks/) — raw OpenAI response JSONs from Vulkan BF16, Gufo fused Q8, and Gufo Q8 + MTP-3.
+- [tools/](tools/) — `probe.cpp`, `probe-mtp.cpp`, `probe-vision.cpp`, `compare.py`, `smoke.py`.
+- [benchmarks/](benchmarks/) — raw OpenAI response JSONs from Vulkan BF16, Gufo fused Q8, and Gufo Q8 + MTP-3 (text + vision).
 
 ## Limitations & next steps
 
-1. **Packaging & installation (top priority):** Linking against a prebuilt external `llama.cpp` HIP tree keeps the code small, but makes setup multi-step. Next steps are automating the `ggml` build (or vendoring the needed kernels directly as Gufo's `deepseek41flash` extension does) and upstreaming the two small patches in [patches/gufo-nemochonk.patch](patches/gufo-nemochonk.patch) to `gufo-org/gufo`.
+1. **Packaging & installation (top priority):** Linking against a prebuilt external `llama.cpp` HIP tree keeps the code small, but makes setup multi-step. Next steps are automating the `ggml`/`mtmd` build (or vendoring the needed kernels directly as Gufo's `deepseek41flash` extension does) and upstreaming the two small patches in [patches/gufo-nemochonk.patch](patches/gufo-nemochonk.patch) to `gufo-org/gufo`.
 2. **Quality evaluation:** Run a formal perplexity sweep (`BF16` vs `Q8_0` dense on WikiText/code) to quantify the dense-weight quantization delta directly.
-3. **Runtime scope:** Currently text-only (no Pixtral vision encoder), 1 session, and capped at 32,768 context.
+3. **Runtime scope:** Currently 1 session and capped at 32,768 context.
 4. **Speculative tuning:** Adaptive draft depth or depth 4–5 on high-acceptance spans after packaging is clean.

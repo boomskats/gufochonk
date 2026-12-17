@@ -7,6 +7,7 @@
 
 namespace nano {
 constexpr unsigned vocab_size = 262144;
+constexpr unsigned hidden_dim = 3072;
 constexpr unsigned batch_size = 256;
 constexpr unsigned max_draft = 3;
 class Engine {
@@ -19,6 +20,8 @@ public:
     void reset();
     // A step consumes the whole span, exposing logits for the last token only.
     void step(std::span<const int32_t> tokens);
+    // Consumes n = embd.size() / hidden_dim precomputed input embeddings (e.g. vision patches).
+    void step_embd(std::span<const float> embd);
     // MTP drafting (requires has_mtp() && position() > 0).
     // mtp_start flushes any pending accepted tokens plus first_token into the
     // MTP KV cache and returns draft logits for the next token.

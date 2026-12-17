@@ -27,13 +27,14 @@ struct History { T conv{}, rec{}, rec_hist{}, conv_hist{}, key{}, val{}, index{}
 struct Graph {
     ggml_context_ptr storage;
     ggml_cgraph *graph{};
-    T ids{}, pos{}, mask{}, h_in{}, result{}, hidden{};
+    T ids{}, embd_in{}, pos{}, mask{}, h_in{}, result{}, hidden{};
 #ifdef NANO_DIAGNOSTICS
     std::vector<T> trace;
 #endif
     int count=0, window=0;
     bool verify_mode=false;
     bool need_hidden=false;
+    bool use_embd=false;
 };
 struct MtpMeta {
     int32_t mtp_at=0;
@@ -209,6 +210,7 @@ struct Engine::Impl {
         std::string prefix;
         bool verify_mode=false;
         bool need_hidden=false;
+        bool use_embd=false;
         T w(const std::string &name) { return m.tensors.at(prefix+name); }
         T mm(const std::string &key,T x) { return ggml_mul_mat(c,w(key+".weight"),x); }
         T rms(T x,const std::string &key) { return ggml_mul(c,ggml_rms_norm(c,x,eps),w(key+".weight")); }
@@ -319,7 +321,7 @@ struct Engine::Impl {
         }
         void finalize(ggml_backend_sched_t target_sched) {
             ggml_backend_sched_reset(target_sched);
-            for(T t:{p.ids,p.pos,p.mask,p.h_in}) {
+            for(T t:{p.ids,p.embd_in,p.pos,p.mask,p.h_in}) {
                 if(t) ggml_backend_sched_set_tensor_backend(target_sched,t,m.device.get());
             }
             for(int i=0;i<ggml_graph_n_nodes(p.graph);i++) {
@@ -331,11 +333,20 @@ struct Engine::Impl {
         }
         void build() {
             p.graph=ggml_new_graph_custom(c,16384,false);
-            p.ids=ggml_new_tensor_1d(c,GGML_TYPE_I32,n);
             p.pos=ggml_new_tensor_1d(c,GGML_TYPE_I64,n);
             p.mask=ggml_new_tensor_2d(c,GGML_TYPE_F16,p.window,n);
-            for(T t:{p.ids,p.pos,p.mask}) ggml_set_input(t);
-            auto h=ggml_repeat_4d(c,ggml_get_rows(c,w("token_embd.weight"),p.ids),dim,n,3,1);
+            ggml_set_input(p.pos); ggml_set_input(p.mask);
+            T emb=nullptr;
+            if(use_embd) {
+                p.embd_in=ggml_new_tensor_2d(c,GGML_TYPE_F32,dim,n);
+                ggml_set_input(p.embd_in);
+                emb=p.embd_in;
+            } else {
+                p.ids=ggml_new_tensor_1d(c,GGML_TYPE_I32,n);
+                ggml_set_input(p.ids);
+                emb=ggml_get_rows(c,w("token_embd.weight"),p.ids);
+            }
+            auto h=ggml_repeat_4d(c,emb,dim,n,3,1);
             for(int l=0;l<layers;l++) {
                 prefix="blk."+std::to_string(l)+".";
                 auto &s=m.cache[l];
@@ -383,16 +394,25 @@ struct Engine::Impl {
         }
         void build_mtp(ggml_backend_sched_t target_sched, bool compute_logits) {
             p.graph=ggml_new_graph_custom(c,1024,false);
-            p.ids=ggml_new_tensor_1d(c,GGML_TYPE_I32,n);
             p.pos=ggml_new_tensor_1d(c,GGML_TYPE_I64,n);
             p.h_in=ggml_new_tensor_2d(c,GGML_TYPE_F32,dim,n);
-            ggml_set_input(p.ids); ggml_set_input(p.pos); ggml_set_input(p.h_in);
+            ggml_set_input(p.pos); ggml_set_input(p.h_in);
             if(compute_logits) {
                 p.mask=ggml_new_tensor_2d(c,GGML_TYPE_F16,p.window,n);
                 ggml_set_input(p.mask);
             }
             prefix="mtp.";
-            auto e=rms(ggml_get_rows(c,m.tensors.at("token_embd.weight"),p.ids),"norm_e");
+            T emb=nullptr;
+            if(use_embd) {
+                p.embd_in=ggml_new_tensor_2d(c,GGML_TYPE_F32,dim,n);
+                ggml_set_input(p.embd_in);
+                emb=p.embd_in;
+            } else {
+                p.ids=ggml_new_tensor_1d(c,GGML_TYPE_I32,n);
+                ggml_set_input(p.ids);
+                emb=ggml_get_rows(c,m.tensors.at("token_embd.weight"),p.ids);
+            }
+            auto e=rms(emb,"norm_e");
             auto h=rms(p.h_in,"norm_h");
             auto x=mm("linear",ggml_concat(c,e,h,0));
             auto normed_attn=rms(x,"attn_norm");
@@ -420,32 +440,35 @@ struct Engine::Impl {
         }
     };
 
-    void run_mtp(int start_pos, std::span<const int32_t> ids, const float *h_in, bool compute_logits) {
+    void run_mtp(int start_pos, std::span<const int32_t> ids, const float *embd_in, const float *h_in, bool compute_logits) {
+        const bool use_embd=(embd_in!=nullptr);
         int n=int(ids.size());
         check(n>0 && start_pos>=0 && start_pos+n<=capacity,"Invalid MTP step");
         int win=compute_logits ? round_context(start_pos+n) : 0;
         Graph *gp=nullptr;
         ggml_backend_sched_t sp=nullptr;
-        if(compute_logits && n<=max_verify) {
+        if(compute_logits && n<=max_verify && !use_embd) {
             gp=&mtp_small[n-1];
             sp=mtp_small_sched[n-1].get();
         } else {
             gp=&mtp_prefill;
             sp=mtp_prefill_sched.get();
         }
-        if(gp->count!=n || gp->window!=win || gp->need_hidden!=compute_logits) {
+        if(gp->count!=n || gp->window!=win || gp->need_hidden!=compute_logits || gp->use_embd!=use_embd) {
             ggml_backend_sched_reset(sp);
             *gp={};
             gp->count=n;
             gp->window=win;
             gp->need_hidden=compute_logits;
+            gp->use_embd=use_embd;
             gp->storage.reset(ggml_init({8u<<20,nullptr,true}));
-            Builder{*this,*gp,gp->storage.get(),n,{},false,compute_logits}.build_mtp(sp,compute_logits);
+            Builder{*this,*gp,gp->storage.get(),n,{},false,compute_logits,use_embd}.build_mtp(sp,compute_logits);
         }
         std::vector<int64_t> pos(n);
         std::iota(pos.begin(),pos.end(),start_pos);
         ggml_backend_tensor_set(gp->pos,pos.data(),0,size_t(n)*8);
-        ggml_backend_tensor_set(gp->ids,ids.data(),0,size_t(n)*4);
+        if(use_embd) ggml_backend_tensor_set(gp->embd_in,embd_in,0,size_t(n)*dim*sizeof(float));
+        else ggml_backend_tensor_set(gp->ids,ids.data(),0,size_t(n)*4);
         ggml_backend_tensor_set(gp->h_in,h_in,0,size_t(n)*dim*sizeof(float));
         if(compute_logits) {
             std::vector<uint16_t> mask(size_t(n)*win,0xfc00);
@@ -460,24 +483,34 @@ struct Engine::Impl {
         }
     }
 
-    void run_trunk(std::span<const int32_t> ids, bool verify_mode) {
-        int n=int(ids.size());
+    void run_trunk(std::span<const int32_t> ids, std::span<const float> embd_in, bool verify_mode) {
+        const bool use_embd=!embd_in.empty();
+        int n=0;
+        if(use_embd) {
+            check(embd_in.size()%dim==0 && !verify_mode,"Invalid embedding step");
+            n=int(embd_in.size()/dim);
+        } else {
+            n=int(ids.size());
+            for(int32_t id:ids) check(uint32_t(id)<vocab_size,"Invalid token");
+        }
         check(n>0 && n<=int(batch_size) && at+n<=capacity,"Invalid step size/context");
         if(verify_mode) check(mtp_enabled && n<=max_verify,"Invalid verify call");
-        for(int32_t id:ids) check(uint32_t(id)<vocab_size,"Invalid token");
         const bool need_hidden=mtp_enabled;
         const int win=round_context(at+n);
-        if(n!=plan.count || win!=plan.window || verify_mode!=plan.verify_mode || need_hidden!=plan.need_hidden) {
+        if(n!=plan.count || win!=plan.window || verify_mode!=plan.verify_mode ||
+           need_hidden!=plan.need_hidden || use_embd!=plan.use_embd) {
             ggml_backend_sched_reset(sched.get());
-            plan={}; plan.count=n; plan.window=win; plan.verify_mode=verify_mode; plan.need_hidden=need_hidden;
+            plan={}; plan.count=n; plan.window=win; plan.verify_mode=verify_mode;
+            plan.need_hidden=need_hidden; plan.use_embd=use_embd;
             plan.storage.reset(ggml_init({32u<<20,nullptr,true}));
-            Builder{*this,plan,plan.storage.get(),n,{},verify_mode,need_hidden}.build();
+            Builder{*this,plan,plan.storage.get(),n,{},verify_mode,need_hidden,use_embd}.build();
         }
         std::vector<int64_t> pos(n); std::iota(pos.begin(),pos.end(),at);
         std::vector<uint16_t> mask(size_t(n)*plan.window,0xfc00);
         for(int i=0;i<n;i++) std::fill_n(mask.data()+size_t(i)*plan.window,at+i+1,0);
         ggml_backend_tensor_set(plan.pos,pos.data(),0,size_t(n)*8);
-        ggml_backend_tensor_set(plan.ids,ids.data(),0,size_t(n)*4);
+        if(use_embd) ggml_backend_tensor_set(plan.embd_in,embd_in.data(),0,size_t(n)*dim*sizeof(float));
+        else ggml_backend_tensor_set(plan.ids,ids.data(),0,size_t(n)*4);
         ggml_backend_tensor_set(plan.mask,mask.data(),0,mask.size()*2);
         check(ggml_backend_sched_graph_compute(sched.get(),plan.graph)==GGML_STATUS_SUCCESS,"GPU execution failed");
         if(verify_mode) {
@@ -501,34 +534,67 @@ struct Engine::Impl {
         const int prev_at=at;
         at+=n;
         if(mtp_enabled) {
-            // Sync MTP KV cache up to at - 1 using true trunk hidden states.
-            std::vector<int32_t> sync_ids;
-            std::vector<float> sync_h;
-            if(prev_at==0) {
-                if(n>1) {
-                    sync_ids.assign(ids.begin()+1,ids.end());
-                    sync_h.assign(scratch_hidden_buf.begin(),scratch_hidden_buf.begin()+size_t(n-1)*dim);
+            int pos_cur=mtp_meta_state.mtp_at;
+            if(use_embd) {
+                // Flush any pending text tokens from a prior speculative commit first.
+                const int pc=mtp_meta_state.pending_count;
+                if(prev_at>0 && pc>0) {
+                    std::vector<int32_t> pids(pc);
+                    std::vector<float> ph(size_t(pc)*dim);
+                    for(int j=0;j<pc;j++) {
+                        pids[j]=mtp_meta_state.pending_tokens[j];
+                        std::memcpy(ph.data()+size_t(j)*dim,mtp_meta_state.pending_hiddens[j].data(),size_t(dim)*sizeof(float));
+                    }
+                    run_mtp(pos_cur,pids,nullptr,ph.data(),false);
+                    pos_cur+=pc;
+                }
+                const int count=(prev_at==0)?(n-1):n;
+                if(count>0) {
+                    std::vector<float> sync_h(size_t(count)*dim);
+                    const float *sync_e=nullptr;
+                    if(prev_at==0) {
+                        sync_e=embd_in.data()+dim;
+                        std::memcpy(sync_h.data(),scratch_hidden_buf.data(),size_t(count)*dim*sizeof(float));
+                    } else {
+                        sync_e=embd_in.data();
+                        std::memcpy(sync_h.data(),mtp_meta_state.last_hidden.data(),size_t(dim)*sizeof(float));
+                        if(n>1) {
+                            std::memcpy(sync_h.data()+dim,scratch_hidden_buf.data(),size_t(n-1)*dim*sizeof(float));
+                        }
+                    }
+                    std::vector<int32_t> dummy_ids(count,0);
+                    run_mtp(pos_cur,dummy_ids,sync_e,sync_h.data(),false);
+                    pos_cur+=count;
                 }
             } else {
-                const int pc=mtp_meta_state.pending_count;
-                sync_ids.reserve(size_t(pc+n));
-                sync_h.reserve(size_t(pc+n)*dim);
-                for(int j=0;j<pc;j++) {
-                    sync_ids.push_back(mtp_meta_state.pending_tokens[j]);
-                    sync_h.insert(sync_h.end(),mtp_meta_state.pending_hiddens[j].begin(),mtp_meta_state.pending_hiddens[j].end());
+                // Sync MTP KV cache up to at - 1 using true trunk hidden states.
+                std::vector<int32_t> sync_ids;
+                std::vector<float> sync_h;
+                if(prev_at==0) {
+                    if(n>1) {
+                        sync_ids.assign(ids.begin()+1,ids.end());
+                        sync_h.assign(scratch_hidden_buf.begin(),scratch_hidden_buf.begin()+size_t(n-1)*dim);
+                    }
+                } else {
+                    const int pc=mtp_meta_state.pending_count;
+                    sync_ids.reserve(size_t(pc+n));
+                    sync_h.reserve(size_t(pc+n)*dim);
+                    for(int j=0;j<pc;j++) {
+                        sync_ids.push_back(mtp_meta_state.pending_tokens[j]);
+                        sync_h.insert(sync_h.end(),mtp_meta_state.pending_hiddens[j].begin(),mtp_meta_state.pending_hiddens[j].end());
+                    }
+                    sync_ids.push_back(ids[0]);
+                    sync_h.insert(sync_h.end(),mtp_meta_state.last_hidden.begin(),mtp_meta_state.last_hidden.end());
+                    for(int j=1;j<n;j++) {
+                        sync_ids.push_back(ids[j]);
+                        sync_h.insert(sync_h.end(),scratch_hidden_buf.begin()+size_t(j-1)*dim,scratch_hidden_buf.begin()+size_t(j)*dim);
+                    }
                 }
-                sync_ids.push_back(ids[0]);
-                sync_h.insert(sync_h.end(),mtp_meta_state.last_hidden.begin(),mtp_meta_state.last_hidden.end());
-                for(int j=1;j<n;j++) {
-                    sync_ids.push_back(ids[j]);
-                    sync_h.insert(sync_h.end(),scratch_hidden_buf.begin()+size_t(j-1)*dim,scratch_hidden_buf.begin()+size_t(j)*dim);
+                for(size_t off=0;off<sync_ids.size();off+=batch_size) {
+                    size_t chunk=std::min(size_t(batch_size),sync_ids.size()-off);
+                    run_mtp(pos_cur,std::span<const int32_t>(sync_ids.data()+off,chunk),nullptr,sync_h.data()+off*dim,false);
+                    pos_cur+=int(chunk);
                 }
-            }
-            int pos_cur=mtp_meta_state.mtp_at;
-            for(size_t off=0;off<sync_ids.size();off+=batch_size) {
-                size_t chunk=std::min(size_t(batch_size),sync_ids.size()-off);
-                run_mtp(pos_cur,std::span<const int32_t>(sync_ids.data()+off,chunk),sync_h.data()+off*dim,false);
-                pos_cur+=int(chunk);
             }
             mtp_meta_state.mtp_at=pos_cur;
             mtp_meta_state.pending_count=0;
@@ -553,7 +619,7 @@ struct Engine::Impl {
         }
         ids[pc]=first_token;
         std::memcpy(h_buf.data()+size_t(pc)*dim,mtp_meta_state.last_hidden.data(),size_t(dim)*sizeof(float));
-        run_mtp(mtp_meta_state.mtp_at,std::span<const int32_t>(ids.data(),count),h_buf.data(),true);
+        run_mtp(mtp_meta_state.mtp_at,std::span<const int32_t>(ids.data(),count),nullptr,h_buf.data(),true);
         mtp_meta_state.mtp_at=at;
         mtp_meta_state.pending_count=0;
         mtp_draft_pos=at;
@@ -563,7 +629,7 @@ struct Engine::Impl {
     std::span<const float> mtp_next(int32_t draft_token) {
         check(mtp_enabled && verify_count==0 && mtp_draft_pos<capacity,"Invalid mtp_next");
         check(uint32_t(draft_token)<vocab_size,"Invalid token");
-        run_mtp(mtp_draft_pos,std::span<const int32_t>(&draft_token,1),mtp_draft_hidden.data(),true);
+        run_mtp(mtp_draft_pos,std::span<const int32_t>(&draft_token,1),nullptr,mtp_draft_hidden.data(),true);
         mtp_draft_pos++;
         return mtp_logits_buf;
     }
@@ -599,13 +665,17 @@ void Engine::reset(){
 }
 void Engine::step(std::span<const int32_t> tokens){
     check(impl->verify_count==0,"Uncommitted verify before step");
-    impl->run_trunk(tokens,false);
+    impl->run_trunk(tokens,{},false);
+}
+void Engine::step_embd(std::span<const float> embd){
+    check(impl->verify_count==0,"Uncommitted verify before step_embd");
+    impl->run_trunk({},embd,false);
 }
 std::span<const float> Engine::mtp_start(int32_t first_token){return impl->mtp_start(first_token);}
 std::span<const float> Engine::mtp_next(int32_t draft_token){return impl->mtp_next(draft_token);}
 void Engine::verify(std::span<const int32_t> tokens){
     check(impl->verify_count==0,"Nested verify");
-    impl->run_trunk(tokens,true);
+    impl->run_trunk(tokens,{},true);
 }
 std::span<const float> Engine::verify_logits(size_t row)const{
     check(row<size_t(impl->verify_count),"Verify row out of range");

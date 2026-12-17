@@ -8,7 +8,7 @@ if(TARGET gufo_nemochonk)
   set(NEMOCHONK_LLAMA_DIR "${_nano_parent}/llama.cpp" CACHE PATH
     "Path to fakerybakery/llama.cpp (nemochonk branch) source tree")
   set(NEMOCHONK_GGML_LIB_DIR "${_nano_parent}/hip/bin" CACHE PATH
-    "Path to ROCm HIP build directory containing libggml.so, libggml-base.so, and libllama.so")
+    "Path to ROCm HIP build directory containing libggml.so, libggml-base.so, libllama.so, and libmtmd.so")
 
   if(NOT EXISTS "${NEMOCHONK_LLAMA_DIR}/ggml/include/ggml.h")
     message(FATAL_ERROR
@@ -18,9 +18,10 @@ if(TARGET gufo_nemochonk)
 
   target_include_directories(gufo_nemochonk PRIVATE
     "${NEMOCHONK_LLAMA_DIR}/ggml/include"
-    "${NEMOCHONK_LLAMA_DIR}/include")
+    "${NEMOCHONK_LLAMA_DIR}/include"
+    "${NEMOCHONK_LLAMA_DIR}/tools/mtmd")
 
-  foreach(lib ggml ggml-base llama)
+  foreach(lib ggml ggml-base llama mtmd)
     set(_lib_path "${NEMOCHONK_GGML_LIB_DIR}/lib${lib}.so")
     if(NOT EXISTS "${_lib_path}")
       message(FATAL_ERROR

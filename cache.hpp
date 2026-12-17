@@ -15,8 +15,9 @@ struct Row final : cache::Slot {
 };
 struct Session final : ext::TextRunnerState {
     Row &row;
+    std::shared_ptr<const ext::TextPromptContext> prompt_ctx;
     explicit Session(Row &r):row(r){}
-    void Invalidate()noexcept override {row.position=0;}
+    void Invalidate()noexcept override {row.position=0;prompt_ctx.reset();}
 };
 struct Completed final : cache::CompletionSignal {
     bool Ready()const noexcept override {return true;}
