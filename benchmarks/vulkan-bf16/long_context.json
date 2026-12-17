@@ -1,0 +1,37 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "- Item 0087: **PINE-253**\n- Item 1550: **OAK-814**",
+        "reasoning_content": "I should respond with exact bin codes items 0087 and 1550. Should inspect inventory. Item 0087: bin PINE-253. Item 1550: bin OAK-814. I'll respond concise exact. Ensure no trick. User asks \"Give the exact bin codes of items 0087 and 1550.\" So output Item 0087: PINE-253; Item 1550: OAK-814. Could include bin. No extra."
+      }
+    }
+  ],
+  "created": 1797533680,
+  "model": "nemochonk-nano",
+  "system_fingerprint": "b1-f588180",
+  "object": "chat.completion",
+  "usage": {
+    "completion_tokens": 126,
+    "prompt_tokens": 30641,
+    "total_tokens": 30767,
+    "prompt_tokens_details": {
+      "cached_tokens": 13
+    }
+  },
+  "id": "chatcmpl-y6JQgJfIAtMw2JJZrXmaKf7pExM992st",
+  "timings": {
+    "cache_n": 13,
+    "prompt_n": 30628,
+    "prompt_ms": 93843.642,
+    "prompt_per_token_ms": 3.0639820425754216,
+    "prompt_per_second": 326.37266997800447,
+    "predicted_n": 126,
+    "predicted_ms": 6305.891,
+    "predicted_per_token_ms": 50.447128,
+    "predicted_per_second": 19.82273401173601
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "HAWK-627",
+        "reasoning_content": "I'll respond with just the bin. Item 0049 bin HAWK-627. Respond exactly HAWK-627."
+      }
+    }
+  ],
+  "created": 1797533566,
+  "model": "nemochonk-nano",
+  "system_fingerprint": "b1-f588180",
+  "object": "chat.completion",
+  "usage": {
+    "completion_tokens": 32,
+    "prompt_tokens": 3190,
+    "total_tokens": 3222,
+    "prompt_tokens_details": {
+      "cached_tokens": 13
+    }
+  },
+  "id": "chatcmpl-wT0Ep2MS0dFJjTsQYO0gSOljjOPZALyy",
+  "timings": {
+    "cache_n": 13,
+    "prompt_n": 3177,
+    "prompt_ms": 9561.775,
+    "prompt_per_token_ms": 3.0096868114573496,
+    "prompt_per_second": 332.2604851086749,
+    "predicted_n": 32,
+    "predicted_ms": 1535.741,
+    "predicted_per_token_ms": 49.540032258064514,
+    "predicted_per_second": 20.18569537441535
+  }
+}

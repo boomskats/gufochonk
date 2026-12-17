@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 362" width="880" height="362" role="img" aria-label="MTP depth-3 speculative decode loop and 4-slot fused GDP rollback">
+  <defs>
+    <style>
+      .bg { fill: #ffffff; stroke: #d0d7de; stroke-width: 1; }
+      .stage { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1; }
+      .box { fill: #ffffff; stroke: #d0d7de; stroke-width: 1; }
+      .box-blue { fill: #ffffff; stroke: #0969da; stroke-width: 1.25; }
+      .box-green { fill: #ffffff; stroke: #1a7f37; stroke-width: 1.25; }
+      .pill { fill: #ddf4ff; stroke: #54aeff; stroke-width: 1; }
+      .stitle { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13.5px; font-weight: 600; fill: #1f2328; }
+      .smuted { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 12px; fill: #57606a; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; fill: #1f2328; }
+      .mono-blue { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; fill: #0550ae; }
+      .mono-green { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; fill: #1a7f37; }
+      .arrow { stroke: #6e7781; stroke-width: 1.5; fill: none; }
+    </style>
+    <marker id="arr-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6e7781"/>
+    </marker>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="879" height="361" rx="10" class="bg"/>
+
+  <!-- Stage 1: Draft -->
+  <rect x="24" y="20" width="832" height="86" rx="8" class="stage"/>
+  <text x="42" y="43" class="stitle">1. Draft</text>
+  <text x="106" y="43" class="smuted">1-layer MTP head · ~14.9 ms</text>
+
+  <rect x="42" y="56" width="232" height="36" rx="6" class="box"/>
+  <text x="158" y="78" text-anchor="middle" class="mono">mtp_start(t₀) → d₁</text>
+  <line x1="274" y1="74" x2="316" y2="74" class="arrow" marker-end="url(#arr-l)"/>
+
+  <rect x="324" y="56" width="232" height="36" rx="6" class="box"/>
+  <text x="440" y="78" text-anchor="middle" class="mono">mtp_next(d₁) → d₂</text>
+  <line x1="556" y1="74" x2="598" y2="74" class="arrow" marker-end="url(#arr-l)"/>
+
+  <rect x="606" y="56" width="232" height="36" rx="6" class="box"/>
+  <text x="722" y="78" text-anchor="middle" class="mono">mtp_next(d₂) → d₃</text>
+
+  <!-- Connector 1 -> 2 -->
+  <line x1="440" y1="106" x2="440" y2="128" class="arrow" marker-end="url(#arr-l)"/>
+
+  <!-- Stage 2: Verify -->
+  <rect x="24" y="134" width="832" height="100" rx="8" class="stage"/>
+  <text x="42" y="157" class="stitle">2. Verify [t₀, d₁, d₂, d₃]</text>
+  <text x="206" y="157" class="smuted">4-token trunk pass · ~48 ms</text>
+
+  <!-- Left sub-box: 32x GDP -->
+  <rect x="42" y="168" width="516" height="52" rx="6" class="box-blue"/>
+  <text x="54" y="185" class="smuted">32× GDP · fused K=10 history cache (rec_hist)</text>
+
+  <rect x="54" y="191" width="114" height="22" rx="4" class="pill"/>
+  <text x="111" y="206" text-anchor="middle" class="mono-blue">slot 9 · t₀</text>
+
+  <rect x="180" y="191" width="114" height="22" rx="4" class="pill"/>
+  <text x="237" y="206" text-anchor="middle" class="mono-blue">slot 6 · d₁</text>
+
+  <rect x="306" y="191" width="114" height="22" rx="4" class="pill"/>
+  <text x="363" y="206" text-anchor="middle" class="mono-blue">slot 3 · d₂</text>
+
+  <rect x="432" y="191" width="114" height="22" rx="4" class="pill"/>
+  <text x="489" y="206" text-anchor="middle" class="mono-blue">slot 0 · d₃</text>
+
+  <!-- Right sub-box: 8x Sparse MQA + LM Head -->
+  <rect x="574" y="168" width="264" height="52" rx="6" class="box"/>
+  <text x="706" y="188" text-anchor="middle" class="smuted">8× Sparse MQA + LM Head</text>
+  <text x="706" y="208" text-anchor="middle" class="mono">logits[0..3] · hidden[0..3]</text>
+
+  <!-- Connector 2 -> 3 -->
+  <line x1="440" y1="234" x2="440" y2="256" class="arrow" marker-end="url(#arr-l)"/>
+
+  <!-- Stage 3: Commit -->
+  <rect x="24" y="262" width="832" height="80" rx="8" class="stage"/>
+  <text x="42" y="285" class="stitle">3. Commit</text>
+  <text x="122" y="285" class="smuted">~0.9 ms</text>
+
+  <rect x="42" y="296" width="336" height="32" rx="6" class="box"/>
+  <text x="210" y="316" text-anchor="middle" class="mono">Accept m ∈ 0..3 → emit m + 1 tokens</text>
+
+  <line x1="378" y1="312" x2="420" y2="312" class="arrow" marker-end="url(#arr-l)"/>
+
+  <rect x="428" y="296" width="410" height="32" rx="6" class="box-green"/>
+  <text x="633" y="316" text-anchor="middle" class="mono-green">64-op GPU rewind: rec_hist[3(3−m)] → s.rec, s.conv</text>
+</svg>

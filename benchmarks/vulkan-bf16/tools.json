@@ -1,0 +1,47 @@
+{
+  "choices": [
+    {
+      "finish_reason": "tool_calls",
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "I should call the tool.",
+        "tool_calls": [
+          {
+            "type": "function",
+            "function": {
+              "name": "lookup_bin",
+              "arguments": "{\"part\": \"XK-71\"}"
+            },
+            "id": "ad8FbXrKMn0exkuS2no0G2bJbkqdK0hX"
+          }
+        ]
+      }
+    }
+  ],
+  "created": 1797533550,
+  "model": "nemochonk-nano",
+  "system_fingerprint": "b1-f588180",
+  "object": "chat.completion",
+  "usage": {
+    "completion_tokens": 22,
+    "prompt_tokens": 105,
+    "total_tokens": 127,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    }
+  },
+  "id": "chatcmpl-PuZE7uB3V8y0QWioBy1gdOKVv6G8Zf1w",
+  "timings": {
+    "cache_n": 0,
+    "prompt_n": 105,
+    "prompt_ms": 958.031,
+    "prompt_per_token_ms": 9.12410476190476,
+    "prompt_per_second": 109.59979374362625,
+    "predicted_n": 22,
+    "predicted_ms": 1055.155,
+    "predicted_per_token_ms": 50.24547619047619,
+    "predicted_per_second": 19.9022892371263
+  }
+}

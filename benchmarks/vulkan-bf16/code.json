@@ -1,0 +1,37 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "def square(x): return x**2",
+        "reasoning_content": "I need to respond with one line of Python defining function named square returns square argument x. No markdown commentary. Should decide syntax one line: def square(x): return x**2. Valid Python simple suite. Output exactly."
+      }
+    }
+  ],
+  "created": 1797533548,
+  "model": "nemochonk-nano",
+  "system_fingerprint": "b1-f588180",
+  "object": "chat.completion",
+  "usage": {
+    "completion_tokens": 56,
+    "prompt_tokens": 39,
+    "total_tokens": 95,
+    "prompt_tokens_details": {
+      "cached_tokens": 13
+    }
+  },
+  "id": "chatcmpl-FCu72KP5Hk1LjP2kUrEipTH4IIA73l4R",
+  "timings": {
+    "cache_n": 13,
+    "prompt_n": 26,
+    "prompt_ms": 429.517,
+    "prompt_per_token_ms": 16.519884615384616,
+    "prompt_per_second": 60.5331104473164,
+    "predicted_n": 56,
+    "predicted_ms": 2700.227,
+    "predicted_per_token_ms": 49.09503636363636,
+    "predicted_per_second": 20.368657894317774
+  }
+}

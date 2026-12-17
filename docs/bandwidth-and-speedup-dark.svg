@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" width="880" height="300" role="img" aria-label="Estimated weight reads per decode token and 30.6k decode throughput on Strix Halo">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; stroke: #30363d; stroke-width: 1; }
+      .div { stroke: #30363d; stroke-width: 1; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 14px; font-weight: 600; fill: #e6edf3; }
+      .label { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 500; fill: #c9d1d9; }
+      .val { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 600; fill: #e6edf3; }
+      .val-green { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 600; fill: #3fb950; }
+      .bar-txt { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11.5px; font-weight: 600; fill: #ffffff; }
+      .muted { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11.5px; fill: #8b949e; }
+    </style>
+    <clipPath id="bar1-d"><rect x="28" y="94" width="360" height="30" rx="5"/></clipPath>
+    <clipPath id="bar2-d"><rect x="28" y="170" width="211" height="30" rx="5"/></clipPath>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="879" height="299" rx="10" class="bg"/>
+  <line x1="440" y1="24" x2="440" y2="276" class="div"/>
+
+  <!-- Left: Estimated weight reads per decode token -->
+  <text x="28" y="42" class="title">Estimated weight reads / decode token</text>
+
+  <!-- Bar 1: BF16 dense + MXFP4 (9.42 GB -> 360px) -->
+  <text x="28" y="84" class="label">BF16 dense + MXFP4 experts</text>
+  <text x="388" y="84" text-anchor="end" class="val">9.42 GB</text>
+  <g clip-path="url(#bar1-d)">
+    <rect x="28" y="94" width="317" height="30" fill="#d95f43"/>
+    <rect x="345" y="94" width="36" height="30" fill="#388bfd"/>
+    <rect x="381" y="94" width="7" height="30" fill="#6e7681"/>
+  </g>
+  <text x="186" y="113" text-anchor="middle" class="bar-txt">8.29 GB dense (88%)</text>
+
+  <!-- Bar 2: Q8_0 dense + MXFP4 (5.53 GB -> 211px) -->
+  <text x="28" y="160" class="label">Q8_0 dense + MXFP4 experts</text>
+  <text x="388" y="160" text-anchor="end" class="val-green">5.53 GB (-41%)</text>
+  <g clip-path="url(#bar2-d)">
+    <rect x="28" y="170" width="168" height="30" fill="#2ea043"/>
+    <rect x="196" y="170" width="36" height="30" fill="#388bfd"/>
+    <rect x="232" y="170" width="7" height="30" fill="#6e7681"/>
+  </g>
+  <text x="112" y="189" text-anchor="middle" class="bar-txt">4.40 GB dense</text>
+
+  <!-- Legend -->
+  <rect x="28" y="238" width="10" height="10" rx="2" fill="#d95f43"/>
+  <rect x="41" y="238" width="10" height="10" rx="2" fill="#2ea043"/>
+  <text x="57" y="247" class="muted">Dense (5.2% params)</text>
+
+  <rect x="192" y="238" width="10" height="10" rx="2" fill="#388bfd"/>
+  <text x="208" y="247" class="muted">MXFP4 (0.94 GB)</text>
+
+  <rect x="316" y="238" width="10" height="10" rx="2" fill="#6e7681"/>
+  <text x="332" y="247" class="muted">F32 (0.19 GB)</text>
+
+  <text x="28" y="272" class="muted">Excludes KV, indexer, GDP state, and activation traffic.</text>
+
+  <!-- Right: 30.6k decode throughput -->
+  <text x="468" y="42" class="title">30.6k context decode (gfx1151)</text>
+
+  <!-- Row 1: Vulkan BF16 dense -->
+  <text x="468" y="84" class="label">Vulkan · BF16 dense baseline</text>
+  <rect x="468" y="94" width="124" height="24" rx="4" fill="#6e7681"/>
+  <text x="602" y="110" class="val">19.8 tok/s</text>
+
+  <!-- Row 2: Gufo Q8 fused -->
+  <text x="468" y="148" class="label">Gufo ROCm 10.2 · Q8 fused</text>
+  <rect x="468" y="158" width="166" height="24" rx="4" fill="#388bfd"/>
+  <text x="644" y="174" class="val">26.4 tok/s</text>
+
+  <!-- Row 3: Gufo Q8 + MTP-3 -->
+  <text x="468" y="212" class="label">Gufo ROCm 10.2 · Q8 + MTP-3</text>
+  <rect x="468" y="222" width="260" height="24" rx="4" fill="#2ea043"/>
+  <text x="738" y="238" class="val-green">41.4 tok/s</text>
+
+  <text x="468" y="272" class="muted">Peak 49.1 tok/s @ 3.2k · 30.6k prefill: 326 → 597 tok/s</text>
+</svg>

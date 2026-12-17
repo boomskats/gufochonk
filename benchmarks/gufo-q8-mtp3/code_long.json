@@ -1,0 +1,231 @@
+{
+  "id": "chatcmpl-v3y80ln3sti73v9d8di2",
+  "object": "chat.completion",
+  "created": 1797546272,
+  "model": "nemochonk-nano",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "reasoning_content": "I'll respond with a complete well-commented Python implementation of an LRU cache using a doubly linked list and hash map, with get put delete. Should decide details. I'll provide code and explanation complexity. Make sure it's robust. Could implement Node with key value prev next, LRUCache capacity, head/tail sentinels, map. get returns Optional value or None, put updates existing and moves to front, evicts LRU if over capacity, delete removes key returns bool perhaps. Well-commented. Type hints generics perhaps Python 3.9. Simplicity. Should consider capacity zero. Use from typing import Optional, Generic, TypeVar? Could avoid complexity. Complete implementation with docstrings. Methods get, put, delete. Doubly linked list and hash map. Sentinels. _remove_node, _add_to_front, _move_to_front. get: node = cache.get(key), if none return None; move front; return value. put: if capacity <=0 return; existing update move; else create node, map, add front; if len > capacity pop tail.prev, remove map and node. delete: pop node, remove list, return True else False. Could include example. Values can be None? get returning None ambiguous but standard. Type hints Any. Use class Node with __slots__ perhaps. Well-commented. Should I use generics? Not necessary. Complete code. Explain MRU at head.next, LRU at tail.prev. Complexity O(1). Include delete semantics. Ensure no bug when capacity 0 and existing? capacity fixed. put if capacity <=0 return. Good.\n\nCould use dataclass? Node simple. Type hints with Optional[\"Node\"]. Python 3.8. Code:\n\nclass Node:\n    def __init__(self,key=None,value=None):\n      self.key=key...\n      self.prev:",
+        "content": ""
+      },
+      "finish_reason": "length"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 48,
+    "completion_tokens": 384,
+    "total_tokens": 432,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 383
+    },
+    "cached_tokens": 0,
+    "prompt_tokens_per_second": 330.88239551795533,
+    "completion_tokens_per_second": 34.62161536492697,
+    "draft_tokens": 523,
+    "draft_tokens_accepted": 208,
+    "gufo": {
+      "component_cache": {
+        "schema": "component-cache-v1",
+        "reuse": "none",
+        "selection_reason": 6,
+        "deepest_live_tokens": 0,
+        "deepest_ram_tokens": 0,
+        "deepest_disk_tokens": 0,
+        "selected_tokens": 0,
+        "restored_bytes": 0,
+        "remapped_bytes": 0,
+        "prefilled_tokens": 48,
+        "captures": 1,
+        "captured_capacity_bytes": 435404820,
+        "borrowed_capacity_bytes": 0,
+        "copied_payload_bytes": 435404820,
+        "shared_payload_bytes": 0,
+        "captured_checkpoint_ids": [
+          19
+        ],
+        "global_spill": {
+          "idle_bytes": 0,
+          "foreground_bytes": 0,
+          "idle_copy_ms": 0,
+          "foreground_copy_ms": 0,
+          "stream_wait_ms": 0,
+          "residual_wait_ms": 0.01335,
+          "reassignments": 7,
+          "idle_failures": 0
+        },
+        "global_ledger_bytes": 1741900721,
+        "global_ram_bytes": 1741900721,
+        "global_peak_ledger_bytes": 1742415344,
+        "global_peak_ram_bytes": 1742415344,
+        "global_persistence_pinned_bytes": 0,
+        "global_peak_persistence_pinned_bytes": 0,
+        "global_categories": {
+          "backing_free": {
+            "bytes": 0,
+            "reserved_bytes": 0,
+            "peak_bytes": 0
+          },
+          "backing_assigned": {
+            "bytes": 0,
+            "reserved_bytes": 0,
+            "peak_bytes": 0
+          },
+          "backing_materialized": {
+            "bytes": 0,
+            "reserved_bytes": 0,
+            "peak_bytes": 0
+          },
+          "private_state": {
+            "bytes": 1741619280,
+            "reserved_bytes": 0,
+            "peak_bytes": 1741619280
+          },
+          "private_tail": {
+            "bytes": 0,
+            "reserved_bytes": 0,
+            "peak_bytes": 0
+          },
+          "metadata": {
+            "bytes": 281441,
+            "reserved_bytes": 0,
+            "peak_bytes": 796064
+          },
+          "transfer_staging": {
+            "bytes": 0,
+            "reserved_bytes": 0,
+            "peak_bytes": 0
+          }
+        }
+      },
+      "cache_hit": false,
+      "cache_miss_reason": "no_compatible_boundary",
+      "cache_common_prefix_tokens": 14,
+      "cache_checkpoint_tokens": 0,
+      "cache_restore_bytes": 0,
+      "cache_snapshot_bytes": 435404820,
+      "cache_disk_queued_bytes": 0,
+      "cache_shared_bytes": 0,
+      "cache_restore_ms": 0,
+      "cache_snapshot_ms": 109.573582,
+      "cache_disk_enqueue_ms": 0.00111,
+      "cache_disk_hit": false,
+      "draft_rounds": 175,
+      "prefill_tokens": 48,
+      "prefill_chunks": 1,
+      "active_decode_prefill_chunks": 0,
+      "max_prefill_chunk_tokens": 48,
+      "max_prefill_layer_groups": 1,
+      "prefill_yield_rounds": 0,
+      "queue_depth_at_submit": 1,
+      "client_queue_depth_at_submit": 1,
+      "resident_requests_at_admission": 1,
+      "requested_logical_concurrency": 1,
+      "physical_execution_width": 1,
+      "queue_ms": 5.359349,
+      "shared_prefix_wait_ms": 0,
+      "prefill_ms": 145.066648,
+      "decode_ms": 11091.336899000005,
+      "ttft_ms": 328.450463,
+      "mean_inter_token_ms": 28.78151216187989,
+      "max_inter_token_ms": 67.967046,
+      "execution_plan": "serial-c1"
+    }
+  },
+  "timings": {
+    "prompt_n": 48,
+    "prompt_ms": 145.066648,
+    "prompt_per_token_ms": 3.022221833333333,
+    "prompt_per_second": 330.88239551795533,
+    "predicted_n": 384,
+    "predicted_ms": 11091.336899000005,
+    "predicted_per_token_ms": 28.88368984114585,
+    "predicted_per_second": 34.62161536492697,
+    "cache_n": 0,
+    "cache_restore_ms": 0,
+    "cache_snapshot_ms": 109.573582,
+    "cache_disk_enqueue_ms": 0.00111,
+    "draft_rounds": 175,
+    "draft_n": 523,
+    "draft_n_accepted": 208,
+    "component_cache": {
+      "schema": "component-cache-v1",
+      "reuse": "none",
+      "selection_reason": 6,
+      "deepest_live_tokens": 0,
+      "deepest_ram_tokens": 0,
+      "deepest_disk_tokens": 0,
+      "selected_tokens": 0,
+      "restored_bytes": 0,
+      "remapped_bytes": 0,
+      "prefilled_tokens": 48,
+      "captures": 1,
+      "captured_capacity_bytes": 435404820,
+      "borrowed_capacity_bytes": 0,
+      "copied_payload_bytes": 435404820,
+      "shared_payload_bytes": 0,
+      "captured_checkpoint_ids": [
+        19
+      ],
+      "global_spill": {
+        "idle_bytes": 0,
+        "foreground_bytes": 0,
+        "idle_copy_ms": 0,
+        "foreground_copy_ms": 0,
+        "stream_wait_ms": 0,
+        "residual_wait_ms": 0.01335,
+        "reassignments": 7,
+        "idle_failures": 0
+      },
+      "global_ledger_bytes": 1741900721,
+      "global_ram_bytes": 1741900721,
+      "global_peak_ledger_bytes": 1742415344,
+      "global_peak_ram_bytes": 1742415344,
+      "global_persistence_pinned_bytes": 0,
+      "global_peak_persistence_pinned_bytes": 0,
+      "global_categories": {
+        "backing_free": {
+          "bytes": 0,
+          "reserved_bytes": 0,
+          "peak_bytes": 0
+        },
+        "backing_assigned": {
+          "bytes": 0,
+          "reserved_bytes": 0,
+          "peak_bytes": 0
+        },
+        "backing_materialized": {
+          "bytes": 0,
+          "reserved_bytes": 0,
+          "peak_bytes": 0
+        },
+        "private_state": {
+          "bytes": 1741619280,
+          "reserved_bytes": 0,
+          "peak_bytes": 1741619280
+        },
+        "private_tail": {
+          "bytes": 0,
+          "reserved_bytes": 0,
+          "peak_bytes": 0
+        },
+        "metadata": {
+          "bytes": 281441,
+          "reserved_bytes": 0,
+          "peak_bytes": 796064
+        },
+        "transfer_staging": {
+          "bytes": 0,
+          "reserved_bytes": 0,
+          "peak_bytes": 0
+        }
+      }
+    }
+  },
+  "cache_persist": true
+}

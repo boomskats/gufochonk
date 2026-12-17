@@ -1,0 +1,37 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "D-932",
+        "reasoning_content": "I'll return only bin code."
+      }
+    }
+  ],
+  "created": 1797533551,
+  "model": "nemochonk-nano",
+  "system_fingerprint": "b1-f588180",
+  "object": "chat.completion",
+  "usage": {
+    "completion_tokens": 13,
+    "prompt_tokens": 184,
+    "total_tokens": 197,
+    "prompt_tokens_details": {
+      "cached_tokens": 101
+    }
+  },
+  "id": "chatcmpl-8pmGt4JCo3X2r84Imhg2a7B35JfaAKSM",
+  "timings": {
+    "cache_n": 101,
+    "prompt_n": 83,
+    "prompt_ms": 548.365,
+    "prompt_per_token_ms": 6.606807228915663,
+    "prompt_per_second": 151.35904005543753,
+    "predicted_n": 13,
+    "predicted_ms": 595.714,
+    "predicted_per_token_ms": 49.642833333333336,
+    "predicted_per_second": 20.14389455342664
+  }
+}

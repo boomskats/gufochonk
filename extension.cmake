@@ -4,10 +4,29 @@ gufo_extension_target(
   LINK_LIBRARIES gufo_ext_runtime gufo_ext_core
 )
 if(TARGET gufo_nemochonk)
-  get_filename_component(nano_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+  get_filename_component(_nano_parent "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+  set(NEMOCHONK_LLAMA_DIR "${_nano_parent}/llama.cpp" CACHE PATH
+    "Path to fakerybakery/llama.cpp (nemochonk branch) source tree")
+  set(NEMOCHONK_GGML_LIB_DIR "${_nano_parent}/hip/bin" CACHE PATH
+    "Path to ROCm HIP build directory containing libggml.so, libggml-base.so, and libllama.so")
+
+  if(NOT EXISTS "${NEMOCHONK_LLAMA_DIR}/ggml/include/ggml.h")
+    message(FATAL_ERROR
+      "NEMOCHONK_LLAMA_DIR='${NEMOCHONK_LLAMA_DIR}' does not contain ggml/include/ggml.h. "
+      "Pass -DNEMOCHONK_LLAMA_DIR=/path/to/llama.cpp")
+  endif()
+
   target_include_directories(gufo_nemochonk PRIVATE
-    "${nano_root}/llama.cpp/ggml/include" "${nano_root}/llama.cpp/include")
+    "${NEMOCHONK_LLAMA_DIR}/ggml/include"
+    "${NEMOCHONK_LLAMA_DIR}/include")
+
   foreach(lib ggml ggml-base llama)
-    target_link_libraries(gufo_nemochonk PRIVATE "${nano_root}/hip/bin/lib${lib}.so")
+    set(_lib_path "${NEMOCHONK_GGML_LIB_DIR}/lib${lib}.so")
+    if(NOT EXISTS "${_lib_path}")
+      message(FATAL_ERROR
+        "Missing ${_lib_path}. Build llama.cpp with -DGGML_HIP=ON -DBUILD_SHARED_LIBS=ON "
+        "and pass -DNEMOCHONK_GGML_LIB_DIR=/path/to/hip/bin")
+    endif()
+    target_link_libraries(gufo_nemochonk PRIVATE "${_lib_path}")
   endforeach()
 endif()
