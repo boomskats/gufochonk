@@ -3,6 +3,7 @@
 #include <gufo/ext/generated/nemochonk_constants.hpp>
 #include <llama.h>
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <limits>
@@ -51,6 +52,7 @@ class Runner final : public ext::TextModelRunner {
     std::unique_ptr<llama_model,decltype(&llama_model_free)> vocab_model{nullptr,llama_model_free};
     const llama_vocab* vocab;
     uint32_t capacity;
+    uint32_t draft_limit=0;
     std::shared_ptr<nano::Engine> engine;
     Tokens tokenize(View text,bool control)const{
         if(text.empty())return {};
@@ -75,16 +77,25 @@ public:
         if(!vocab_model)throw std::runtime_error("Cannot read Nano vocabulary");
         vocab=llama_model_get_vocab(vocab_model.get());
         if(llama_vocab_n_tokens(vocab)!=nano::vocab_size)throw std::runtime_error("Not a Nano vocabulary");
-        engine=std::make_shared<nano::Engine>(o.model_path,capacity);
+        std::string mtp_path;
+        if(o.speculative.backend==ext::TextSpeculativeBackend::kMtp) {
+            if(o.speculative.draft_model_path.empty())throw std::invalid_argument("Nano --speculative mtp requires --mtp-model");
+            mtp_path=o.speculative.draft_model_path;
+            draft_limit=std::clamp<uint32_t>(o.speculative.max_draft_tokens,1,nano::max_draft);
+        } else if(o.speculative.backend!=ext::TextSpeculativeBackend::kDisabled) {
+            throw std::invalid_argument("Nano supports only --speculative mtp or off");
+        }
+        engine=std::make_shared<nano::Engine>(o.model_path,capacity,mtp_path);
     }
     ext::TextRunnerDescriptor Descriptor()const override{
-        return {.model_id="nemochonk-nano",.state_abi="nano-hip-1",.max_context=capacity,
-            .capabilities={.incremental_prefill=true,.final_token_advance_required=false,.incremental_text_is_exact=true,.prefix_reuse=true},
+        return {.model_id="nemochonk-nano",.state_abi=engine->has_mtp()?"nano-hip-mtp-1":"nano-hip-1",.max_context=capacity,
+            .capabilities={.incremental_prefill=true,.final_token_advance_required=false,.incremental_text_is_exact=true,
+                           .multi_token_decode=engine->has_mtp(),.prefix_reuse=true},
             .scheduling={.pass_tokens=nano::batch_size,.max_layer_groups=1,.max_yield_decode_width=1}};
     }
     ext::TextRunnerResourceClaim ResourceClaim()const override{
         return {.resident_weights_bytes=engine->weights_bytes(),.per_request_state_bytes=engine->state_bytes(),
-          .temporary_scratch_bytes=1024ull<<20,.retained_snapshot_capacity_bytes=4*engine->state_bytes()+(64ull<<20)};
+          .temporary_scratch_bytes=2048ull<<20,.retained_snapshot_capacity_bytes=4*engine->state_bytes()+(64ull<<20)};
     }
     std::vector<ext::TextExecutionPlan> SupportedPlans()const override{return {{.kind=ext::TextExecutionPlanKind::kSerial,.physical_width=1}};}
     uint32_t VocabularySize()const override{return nano::vocab_size;}
@@ -167,6 +178,92 @@ public:
     void Advance(ext::TextRunnerState&s,Token token)const override{
         int32_t id=token;engine->step({&id,1});dynamic_cast<Session&>(s).row.position=engine->position();
     }
+    ext::TextDecodeStep DecodeStep(ext::TextRunnerState&s,size_t max_tokens,sampling::SamplerState&sampler)const override{
+        if(!engine->has_mtp()||draft_limit==0||max_tokens<=1||engine->position()+1>=capacity) {
+            return ext::TextModelRunner::DecodeStep(s,max_tokens,sampler);
+        }
+        ext::TextDecodeStep step;
+        auto first=SelectNext(s,sampler);
+        step.stop=first.stop;
+        if(first.stop){step.terminal_logprobs=std::move(first.logprobs);return step;}
+        const Token t0=first.token;
+        step.selections.push_back(std::move(first));
+        const size_t d_count=std::min<size_t>({draft_limit,max_tokens-1,size_t(capacity)-engine->position()-1});
+        if(d_count==0){Advance(s,t0);return step;}
+
+        std::array<int32_t,nano::max_draft+1> cand{};
+        cand[0]=int32_t(t0);
+        const bool greedy=sampler.config().temperature<=0.0f||sampler.ForcedToken().has_value();
+        std::array<sampling::SamplingDistribution,nano::max_draft> q_dists{};
+        if(greedy) {
+            auto argmax=[](std::span<const float> l){return int32_t(std::max_element(l.begin(),l.end())-l.begin());};
+            cand[1]=argmax(engine->mtp_start(cand[0]));
+            for(size_t k=1;k<d_count;k++) cand[k+1]=argmax(engine->mtp_next(cand[k]));
+        } else {
+            auto draft_sampler=sampler.WithoutConstraint();
+            auto sample_draft=[&](std::span<const float> l,size_t idx){
+                q_dists[idx]=draft_sampler.Distribution(l);
+                auto tok=q_dists[idx].Sample(draft_sampler.mutable_rng_state());
+                draft_sampler.Accept(tok);
+                return int32_t(tok);
+            };
+            cand[1]=sample_draft(engine->mtp_start(cand[0]),0);
+            for(size_t k=1;k<d_count;k++) cand[k+1]=sample_draft(engine->mtp_next(cand[k]),k);
+        }
+
+        engine->verify(std::span<const int32_t>(cand.data(),d_count+1));
+        size_t accepted=0;
+        for(size_t k=0;k<d_count;k++) {
+            auto vlogits=engine->verify_logits(k);
+            const Token draft_tok=Token(cand[k+1]);
+            if(greedy||sampler.ForcedToken().has_value()) {
+                auto probe=sampler;
+                const Token target_tok=static_cast<Token>(probe.Sample(vlogits));
+                if(target_tok!=draft_tok) break;
+                sampler=std::move(probe);
+                const bool is_stop=s.stop_at_eos()&&llama_vocab_is_eog(vocab,target_tok);
+                if(is_stop) {
+                    step.stop=true;
+                    step.terminal_logprobs=sampling::CollectLogprobs(vlogits,target_tok,sampler.config().logprobs);
+                    break;
+                }
+                step.selections.push_back({.stop=false,.token=target_tok,.piece=piece(target_tok),
+                                           .logprobs=sampling::CollectLogprobs(vlogits,target_tok,sampler.config().logprobs)});
+                accepted++;
+            } else {
+                auto p_dist=sampler.Distribution(vlogits);
+                const double p_prob=p_dist.probability(draft_tok);
+                const double q_prob=q_dists[k].probability(draft_tok);
+                if(q_prob>0.0 && sampler.Uniform()*q_prob<p_prob) {
+                    sampler.Accept(draft_tok);
+                    const bool is_stop=s.stop_at_eos()&&llama_vocab_is_eog(vocab,draft_tok);
+                    if(is_stop) {
+                        step.stop=true;
+                        step.terminal_logprobs=sampling::CollectLogprobs(vlogits,draft_tok,sampler.config().logprobs);
+                        break;
+                    }
+                    step.selections.push_back({.stop=false,.token=draft_tok,.piece=piece(draft_tok),
+                                               .logprobs=sampling::CollectLogprobs(vlogits,draft_tok,sampler.config().logprobs)});
+                    accepted++;
+                } else {
+                    std::vector<sampling::TokenId> q_ids;
+                    std::vector<float> q_probs;
+                    auto entries=q_dists[k].entries();
+                    q_ids.reserve(entries.size()); q_probs.reserve(entries.size());
+                    for(const auto &e:entries){q_ids.push_back(e.token);q_probs.push_back(float(e.value));}
+                    auto corr=p_dist.SampleResidual(q_ids,q_probs,sampler.mutable_rng_state());
+                    sampler.DeferSample(corr);
+                    break;
+                }
+            }
+        }
+        engine->commit(accepted+1);
+        dynamic_cast<Session&>(s).row.position=engine->position();
+        step.draft_rounds=1;
+        step.draft_tokens=d_count;
+        step.draft_accepted_tokens=accepted;
+        return step;
+    }
     size_t CheckpointPosition(const ext::TextRunnerState&s)const override{return dynamic_cast<const Session&>(s).row.position;}
 };
 bool probe(const core::GgufReader &reader){
@@ -192,5 +289,6 @@ void nemochonk_register(gufo::ext::Registry&){
 void nemochonk_provider_register(gufo::ext::Registry &reg){
     using namespace gufo;
     reg.AddProvider(ext::generated::extension_nemochonk::kProvider_nemochonk_nano);
-    reg.AddTextProvider({.id="nemochonk-nano",.probe=nano_ext::path_probe,.probe_gguf=nano_ext::probe,.create=nano_ext::create,.accepts_unsized_tensors=true});
+    reg.AddTextProvider({.id="nemochonk-nano",.probe=nano_ext::path_probe,.probe_gguf=nano_ext::probe,.create=nano_ext::create,.accepts_unsized_tensors=true,
+                         .speculative_defaults={{.backend="mtp",.max_draft_tokens=nano::max_draft,.min_draft_tokens=1}}});
 }

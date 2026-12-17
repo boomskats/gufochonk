@@ -34,7 +34,7 @@ public:
     cache::Capabilities GetCapabilities()const override{return {.continuation=true,.grid_on_pass_ends=true};}
     std::span<const cache::ComponentDescriptor> Components()const override{return {&descriptor,1};}
     cache::Identity CompatibilityIdentity()const override{
-        auto id="nano-q8-1:"+std::to_string(engine->state_bytes());return {id.begin(),id.end()};
+        auto id=std::string(engine->has_mtp()?"nano-q8-mtp-1:":"nano-q8-1:")+std::to_string(engine->state_bytes());return {id.begin(),id.end()};
     }
     std::unique_ptr<cache::Slot> CreateSlot(cache::MutationGuard&)override {
         if(busy->exchange(true))throw cache::ResourceExhausted();
