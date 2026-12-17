@@ -33,13 +33,13 @@ struct Graph {
     int count=0, window=0;
 };
 struct Engine::Impl {
-    ggml_backend_ptr device;
+    ggml_backend_ptr device, cpu;
     ggml_context_ptr meta, states;
     ggml_backend_buffer_ptr params, memory;
-    ggml_gallocr_ptr allocator;
     std::unordered_map<std::string,T> tensors;
     std::array<History,layers> cache{};
     Graph plan;
+    ggml_backend_sched_ptr sched;
     std::vector<float> logits=std::vector<float>(vocab_size);
     int capacity, at=0;
     size_t bytes=0, state_size=0;
@@ -48,6 +48,8 @@ struct Engine::Impl {
         check(limit>0 && limit<=32768,"Nano supports contexts up to 32768");
         device.reset(ggml_backend_init_by_name("ROCm0",nullptr));
         check(bool(device),"No GPU backend");
+        cpu.reset(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU,nullptr));
+        check(bool(cpu),"No CPU backend");
         ggml_context *raw=nullptr;
         gguf_context_ptr file(gguf_init_from_file(path.c_str(),{true,&raw}));
         meta.reset(raw);
@@ -96,7 +98,9 @@ struct Engine::Impl {
         memory.reset(ggml_backend_alloc_ctx_tensors(states.get(),device.get()));
         check(bool(memory),"Cannot allocate recurrent and attention cache");
         ggml_backend_buffer_clear(memory.get(),0);
-        allocator.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(device.get())));
+        ggml_backend_t backends[2]={device.get(),cpu.get()};
+        sched.reset(ggml_backend_sched_new(backends,nullptr,2,16384,false,true));
+        check(bool(sched),"Cannot create Nano scheduler");
         std::fprintf(stderr,"Nano: %s, %zu weight bytes, %zu state bytes\n",ggml_backend_name(device.get()),bytes,state_size);
     }
 
@@ -150,8 +154,10 @@ struct Engine::Impl {
             auto qkv=ggml_concat(c,ggml_concat(c,mm("attn_q",x),mm("attn_k",x),0),mm("attn_v",x),0);
             auto padded=ggml_concat(c,s.conv,ggml_transpose(c,qkv),0);
             auto tail=ggml_view_2d(c,padded,3,channels,padded->nb[1],n*sizeof(float));
-            commit(ggml_cpy(c,tail,s.conv));
+            auto store=ggml_view_2d(c,s.conv,3*channels,1,3*channels*sizeof(float),0);
+            commit(ggml_cpy(c,tail,store));
             auto conv=ggml_silu(c,ggml_ssm_conv(c,padded,w("ssm_conv1d.weight")));
+            commit(conv);
             auto slice=[&](size_t offset,int width,int steps){
                 return ggml_cont(c,ggml_view_4d(c,conv,width,steps,heads,n,width*4,width*steps*4,channels*4,offset*4));
             };
@@ -165,7 +171,9 @@ struct Engine::Impl {
             auto b=triples(ggml_reshape_4d(c,ggml_sigmoid(c,mm("ssm_beta",x)),1,3,heads,n));
             auto a=ggml_gated_delta_net_ext(c,q,k,v,g,b,s.rec,nullptr,nullptr,nullptr,nullptr,false);
             const size_t stride=128*heads*sizeof(float);
-            commit(ggml_cpy(c,ggml_view_1d(c,a,128*128*heads,3*n*stride),s.rec));
+            constexpr int64_t state_elems=128*128*heads;
+            auto rec_dst=ggml_view_3d(c,s.rec,state_elems,1,1,state_elems*sizeof(float),state_elems*sizeof(float),0);
+            commit(ggml_cpy(c,ggml_view_1d(c,a,state_elems,3*n*stride),rec_dst));
             auto y=ggml_cont(c,ggml_view_3d(c,a,64,heads,n,128*4,3*stride,2*stride));
             auto gate=ggml_silu(c,ggml_reshape_3d(c,mm("attn_gate",x),64,heads,n));
             auto norm=ggml_rms_norm(c,ggml_mul(c,y,gate),eps);
@@ -190,6 +198,7 @@ struct Engine::Impl {
             auto val=append(s.val,mm("attn_v",x));
             auto q=ggml_permute(c,ggml_reshape_3d(c,mm("attn_q",x),256,16,n),0,2,1,3);
             auto y=ggml_flash_attn_ext(c,q,key,val,mask,1.f/16,0,0);
+            ggml_flash_attn_ext_set_n_kv_max(y,std::min(p.window,2048));
             ggml_prec_set_acc(y,GGML_PREC_F32);
             return mm("attn_output",ggml_reshape_2d(c,y,4096,n));
         }
@@ -227,11 +236,14 @@ struct Engine::Impl {
             auto out=read(h,"");
             p.result=mm("output",rms(ggml_view_1d(c,out,dim,(n-1)*out->nb[1]),"output_norm"));
             ggml_set_output(p.result);commit(p.result);
+            ggml_backend_sched_reset(m.sched.get());
+            for(T t:{p.ids,p.pos,p.mask}) ggml_backend_sched_set_tensor_backend(m.sched.get(),t,m.device.get());
             for(int i=0;i<ggml_graph_n_nodes(p.graph);i++) {
                 auto node=ggml_graph_node(p.graph,i);
                 check(ggml_backend_supports_op(m.device.get(),node),std::string("Unsupported GPU operation: ")+ggml_op_desc(node));
+                ggml_backend_sched_set_tensor_backend(m.sched.get(),node,m.device.get());
             }
-            check(ggml_gallocr_alloc_graph(m.allocator.get(),p.graph),"Cannot allocate Nano graph");
+            check(ggml_backend_sched_alloc_graph(m.sched.get(),p.graph),"Cannot allocate Nano graph");
         }
     };
     void run(std::span<const int32_t> ids) {
@@ -239,6 +251,7 @@ struct Engine::Impl {
         check(n>0 && n<=int(batch_size) && at+n<=capacity,"Invalid step size/context");
         for(int32_t id:ids) check(uint32_t(id)<vocab_size,"Invalid token");
         if(n!=plan.count || round_context(at+n)!=plan.window) {
+            ggml_backend_sched_reset(sched.get());
             plan={}; plan.count=n; plan.window=round_context(at+n);
             plan.storage.reset(ggml_init({32u<<20,nullptr,true}));
             Builder{*this,plan,plan.storage.get(),n,{}}.build();
@@ -249,7 +262,7 @@ struct Engine::Impl {
         ggml_backend_tensor_set(plan.pos,pos.data(),0,n*8);
         ggml_backend_tensor_set(plan.ids,ids.data(),0,n*4);
         ggml_backend_tensor_set(plan.mask,mask.data(),0,mask.size()*2);
-        check(ggml_backend_graph_compute(device.get(),plan.graph)==GGML_STATUS_SUCCESS,"GPU execution failed");
+        check(ggml_backend_sched_graph_compute(sched.get(),plan.graph)==GGML_STATUS_SUCCESS,"GPU execution failed");
         ggml_backend_tensor_get(plan.result,logits.data(),0,logits.size()*4);
 #ifdef NANO_DIAGNOSTICS
         int index=0;
