@@ -102,7 +102,7 @@ cmake --build gufo-build --target gufo -j10
   -m ~/models/NemoChonk-Nano-MXFP4-Q8_0.gguf \
   --mmproj ~/models/mmproj-NemoChonk-Nano-BF16.gguf \
   --served-model-name nemochonk-nano \
-  --host 127.0.0.1 --port 8732 --sessions 1 --context 32768 \
+  --host 127.0.0.1 --port 8732 --sessions 1 --context 131072 \
   --speculative mtp --mtp-model ~/models/NemoChonk-Nano-MTP-MXFP4-Q8_0.gguf
 ```
 
@@ -241,5 +241,5 @@ Per-round MTP timing in [tools/probe-mtp.cpp](tools/probe-mtp.cpp) (80-token cod
 
 1. **Packaging & installation (top priority):** Linking against a prebuilt external `llama.cpp` HIP tree keeps the code small, but makes setup multi-step. Next steps are automating the `ggml`/`mtmd` build (or vendoring the needed kernels directly as Gufo's `deepseek41flash` extension does) and upstreaming the two small patches in [patches/gufo-nemochonk.patch](patches/gufo-nemochonk.patch) to `gufo-org/gufo`.
 2. **Quality evaluation:** Run a formal perplexity sweep (`BF16` vs `Q8_0` dense on WikiText/code) to quantify the dense-weight quantization delta directly.
-3. **Runtime scope:** Currently 1 session and capped at 32,768 context.
+3. **Runtime scope:** Currently 1 session and capped at 262,144 context (F16 KV + indexer cache is only `11.25 KB/tok` across the 8 Sparse MQA layers + MTP, i.e., `1.44 GiB` at 128k and `2.88 GiB` at 256k).
 4. **Speculative tuning:** Adaptive draft depth or depth 4–5 on high-acceptance spans after packaging is clean.

@@ -144,7 +144,7 @@ struct Engine::Impl {
     }
 
     explicit Impl(const std::string &path,int limit,const std::string &mtp_path):capacity(limit) {
-        check(limit>0 && limit<=32768,"Nano supports contexts up to 32768");
+        check(limit>0 && limit<=262144,"Nano supports contexts up to 262144");
         device.reset(ggml_backend_init_by_name("ROCm0",nullptr));
         check(bool(device),"No GPU backend");
         cpu.reset(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU,nullptr));

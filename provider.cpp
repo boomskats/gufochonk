@@ -206,7 +206,7 @@ class Runner final : public ext::TextModelRunner {
     }
 public:
     explicit Runner(const ext::TextRunnerOptions &o):capacity(o.max_context?o.max_context:32768){
-        if(capacity>32768 || o.session_count!=1)throw std::invalid_argument("Nano requires one session and context <=32768");
+        if(capacity>262144 || o.session_count!=1)throw std::invalid_argument("Nano requires one session and context <=262144");
         if(!o.disk_cache.directory.empty())throw std::invalid_argument("Nano supports RAM cache only");
         auto mp=llama_model_default_params();mp.vocab_only=true;mp.n_gpu_layers=0;
         vocab_model.reset(llama_model_load_from_file(o.model_path.c_str(),mp));
@@ -247,8 +247,10 @@ public:
             .scheduling={.pass_tokens=nano::batch_size,.max_layer_groups=1,.max_yield_decode_width=1}};
     }
     ext::TextRunnerResourceClaim ResourceClaim()const override{
-        return {.resident_weights_bytes=engine->weights_bytes()+vision_bytes,.per_request_state_bytes=engine->state_bytes(),
-          .temporary_scratch_bytes=2048ull<<20,.retained_snapshot_capacity_bytes=4*engine->state_bytes()+(64ull<<20)};
+        const size_t sb=engine->state_bytes();
+        const size_t snap_cap=std::max(2*sb,std::min(4*sb,size_t(8ull<<30)))+(64ull<<20);
+        return {.resident_weights_bytes=engine->weights_bytes()+vision_bytes,.per_request_state_bytes=sb,
+          .temporary_scratch_bytes=2048ull<<20,.retained_snapshot_capacity_bytes=snap_cap};
     }
     std::vector<ext::TextExecutionPlan> SupportedPlans()const override{return {{.kind=ext::TextExecutionPlanKind::kSerial,.physical_width=1}};}
     uint32_t VocabularySize()const override{return nano::vocab_size;}
